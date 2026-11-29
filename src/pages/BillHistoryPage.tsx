@@ -27,6 +27,7 @@ import { CartItemInput, useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
+import { parseVariants } from '../lib/seedData';
 import { getBillVerificationBarcode } from '../lib/barcodeAndBillImage';
 import { buildWhatsAppDirectUrl, buildWhatsAppReceiptText, formatWhatsAppPhone } from '../lib/whatsapp';
 import {
@@ -1732,18 +1733,27 @@ const EditBillModal: React.FC<{
 
   const [items, setItems] = useState<CartItemInput[]>(() => {
     if (existingItems.length > 0) {
-      return existingItems.map((bi) => ({
-        productId: bi.productId,
-        productCode: bi.productCode || '',
-        productName: bi.productName,
-        variantLabel: bi.variantLabel || '',
-        barcode: bi.barcode || '',
-        imageUrl: bi.imageUrl || '',
-        quantity: bi.quantity,
-        unitPrice: bi.unitPrice,
-        discount: bi.discount || 0,
-        taxRate: 0,
-      }));
+      return existingItems.map((bi) => {
+        const matchedProd = products.find((p) => p.id === bi.productId);
+        const matchedVariant =
+          bi.variantLabel && matchedProd
+            ? parseVariants(matchedProd.variantsSummary).find((v) => v.label === bi.variantLabel)
+            : undefined;
+        const resolvedFixed = matchedVariant ? matchedVariant.price : matchedProd?.sellingPrice ?? bi.unitPrice;
+        return {
+          productId: bi.productId,
+          productCode: bi.productCode || '',
+          productName: bi.productName,
+          variantLabel: bi.variantLabel || '',
+          barcode: bi.barcode || '',
+          imageUrl: bi.imageUrl || '',
+          quantity: bi.quantity,
+          fixedPrice: resolvedFixed,
+          unitPrice: bi.unitPrice,
+          discount: bi.discount || 0,
+          taxRate: 0,
+        };
+      });
     }
     return [];
   });
@@ -1834,6 +1844,7 @@ const EditBillModal: React.FC<{
         barcode: p.barcode,
         imageUrl: p.imageUrl || '',
         quantity: 1,
+        fixedPrice: p.sellingPrice,
         unitPrice: p.sellingPrice,
         discount: 0,
         taxRate: 0,
@@ -1965,19 +1976,59 @@ const EditBillModal: React.FC<{
 
             {items.map((item, idx) => {
               const matchedProd = products.find((p) => p.id === item.productId);
+              const matchedVariant =
+                item.variantLabel && matchedProd
+                  ? parseVariants(matchedProd.variantsSummary).find((v) => v.label === item.variantLabel)
+                  : undefined;
+              const fixedPrice =
+                typeof item.fixedPrice === 'number' && Number.isFinite(item.fixedPrice) && item.fixedPrice >= 0
+                  ? item.fixedPrice
+                  : matchedVariant
+                  ? matchedVariant.price
+                  : matchedProd?.sellingPrice ?? item.unitPrice;
+              const reducePerPc = Math.max(0, Math.round((fixedPrice - item.unitPrice) * 100) / 100);
+              const lineNet = Math.max(0, item.quantity * item.unitPrice - (item.discount || 0));
+              const isModified = Math.abs(item.unitPrice - fixedPrice) >= 0.01 || (item.discount || 0) > 0;
               return (
               <div
                 key={`${item.productId}-${idx}`}
                 className="p-3 rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800/60 space-y-2"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="font-display font-bold text-[#0A2240] dark:text-slate-100 truncate">
-                    {translateProductName(matchedProd, language, item.productName)}{' '}
-                    {item.variantLabel ? (
-                      <span className="font-sans font-medium text-[#6D665E] dark:text-slate-400">
-                        ({translateVariantLabel(item.variantLabel, language)})
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-display font-bold text-[#0A2240] dark:text-slate-100 truncate">
+                      {translateProductName(matchedProd, language, item.productName)}{' '}
+                      {item.variantLabel ? (
+                        <span className="font-sans font-medium text-[#6D665E] dark:text-slate-400">
+                          ({translateVariantLabel(item.variantLabel, language)})
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                      <span className="px-1.5 py-0.5 rounded bg-[#E5DDD3]/60 dark:bg-slate-700 text-[#0A2240] dark:text-slate-100 font-semibold">
+                        {tr(language, 'Fixed', 'స్థిర ధర')}: ₹{fixedPrice.toFixed(2)}
                       </span>
-                    ) : null}
+                      {reducePerPc > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#E7F6EC] dark:bg-emerald-950/60 text-[#15803D] dark:text-emerald-300 font-semibold">
+                          -₹{reducePerPc.toFixed(2)}/{tr(language, 'pc', 'పీస్')}
+                        </span>
+                      )}
+                      {isModified && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setItems((prev) =>
+                              prev.map((it, i) =>
+                                i === idx ? { ...it, fixedPrice, unitPrice: fixedPrice, discount: 0 } : it
+                              )
+                            )
+                          }
+                          className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-600 text-[#9A4307] dark:text-amber-400 font-sans font-semibold hover:underline"
+                        >
+                          {tr(language, 'Reset', 'రీసెట్')}
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <button
                     type="button"
@@ -1987,10 +2038,30 @@ const EditBillModal: React.FC<{
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="grid grid-cols-3 gap-2 items-center">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
                   <div>
                     <label className="text-[10px] font-medium text-[#6D665E] dark:text-slate-400 block mb-0.5">
-                      {tr(language, 'Rate (₹)', 'ధర (₹)')}
+                      {tr(language, 'Reduce (₹/pc)', 'తగ్గింపు (₹/పీస్)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      value={reducePerPc === 0 ? '' : reducePerPc}
+                      placeholder="0"
+                      onChange={(e) => {
+                        const r = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0);
+                        const nextRate = Math.max(0, Math.round((fixedPrice - r) * 100) / 100);
+                        setItems((prev) =>
+                          prev.map((it, i) => (i === idx ? { ...it, fixedPrice, unitPrice: nextRate } : it))
+                        );
+                      }}
+                      className="w-full px-2 py-1.5 font-display font-semibold tabular-nums rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#15803D] dark:text-emerald-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-medium text-[#6D665E] dark:text-slate-400 block mb-0.5">
+                      {tr(language, 'Bill Rate (₹)', 'బిల్ ధర (₹)')}
                     </label>
                     <input
                       type="number"
@@ -2000,7 +2071,9 @@ const EditBillModal: React.FC<{
                       onChange={(e) =>
                         setItems((prev) =>
                           prev.map((it, i) =>
-                            i === idx ? { ...it, unitPrice: Math.max(0, Number(e.target.value) || 0) } : it
+                            i === idx
+                              ? { ...it, fixedPrice, unitPrice: Math.max(0, Number(e.target.value) || 0) }
+                              : it
                           )
                         )
                       }
@@ -2055,12 +2128,14 @@ const EditBillModal: React.FC<{
                   </div>
                   <div>
                     <label className="text-[10px] font-medium text-[#6D665E] dark:text-slate-400 block mb-0.5">
-                      {tr(language, 'Disc (₹)', 'తగ్గింపు (₹)')}
+                      {tr(language, 'Direct Disc (₹)', 'నేరుగా డిస్కౌంట్ (₹)')}
                     </label>
                     <input
                       type="number"
                       min={0}
-                      value={item.discount}
+                      step="0.01"
+                      value={item.discount === 0 ? '' : item.discount}
+                      placeholder="0"
                       onChange={(e) =>
                         setItems((prev) =>
                           prev.map((it, i) =>
@@ -2068,8 +2143,38 @@ const EditBillModal: React.FC<{
                           )
                         )
                       }
-                      className="w-full px-2 py-1.5 font-display font-semibold tabular-nums rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0A2240] dark:text-slate-100"
+                      className="w-full px-2 py-1.5 font-display font-semibold tabular-nums rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#9A4307] dark:text-amber-400"
                     />
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[11px] pt-0.5">
+                  <div>
+                    {reducePerPc > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const discFromFixed = Math.round(reducePerPc * item.quantity * 100) / 100;
+                          setItems((prev) =>
+                            prev.map((it, i) =>
+                              i === idx
+                                ? {
+                                    ...it,
+                                    fixedPrice,
+                                    unitPrice: fixedPrice,
+                                    discount: Math.round(((it.discount || 0) + discFromFixed) * 100) / 100,
+                                  }
+                                : it
+                            )
+                          );
+                        }}
+                        className="px-2 py-0.5 rounded bg-[#E7F6EC] dark:bg-emerald-950/50 border border-[#C5E8D1] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-semibold"
+                      >
+                        {tr(language, 'Apply as Fixed + Disc', 'స్థిర ధర + డిస్కౌంట్‌గా మార్చు')}
+                      </button>
+                    )}
+                  </div>
+                  <div className="font-mono font-bold text-[#0A2240] dark:text-white tabular-nums">
+                    {tr(language, 'Line Total:', 'వరుస మొత్తం:')} ₹{lineNet.toFixed(2)}
                   </div>
                 </div>
               </div>
@@ -2080,7 +2185,7 @@ const EditBillModal: React.FC<{
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <div>
               <label className="block font-semibold text-[#6D665E] dark:text-slate-400 mb-1">
-                {tr(language, 'Extra Discount (₹)', 'అదనపు తగ్గింపు (₹)')}
+                {tr(language, 'Direct Bill Discount (₹)', 'నేరుగా బిల్ తగ్గింపు (₹)')}
               </label>
               <input
                 type="number"

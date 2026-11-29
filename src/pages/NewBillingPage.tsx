@@ -15,6 +15,8 @@ import {
   Truck,
   MessageCircle,
   Camera,
+  RotateCcw,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { useBillingData, CartItemInput } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
@@ -51,12 +53,24 @@ export interface QuickAddBillPayload {
   openCart?: boolean;
 }
 
+interface AddToCartOptions {
+  quantity?: number;
+  customUnitPrice?: number;
+  discount?: number;
+  fixedPrice?: number;
+}
+
 interface NewBillingPageProps {
   quickAdd?: QuickAddBillPayload | null;
   onQuickAddConsumed?: () => void;
   cart?: CartItemInput[];
   setCart?: React.Dispatch<React.SetStateAction<CartItemInput[]>>;
-  onAddToCart?: (product: Product, variantLabel?: string, variantPrice?: number) => void;
+  onAddToCart?: (
+    product: Product,
+    variantLabel?: string,
+    variantPrice?: number,
+    options?: AddToCartOptions
+  ) => void;
   viewCartNonce?: number;
 }
 
@@ -116,6 +130,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   const [paperNotice, setPaperNotice] = useState<string | null>(null);
 
   const [pressedChip, setPressedChip] = useState<{ key: string; productId: string; nonce: number } | null>(null);
+  const [adjustProductId, setAdjustProductId] = useState<string | null>(null);
   const cartPanelRef = useRef<HTMLDivElement | null>(null);
   const chipTimerRef = useRef<number | null>(null);
   const paperNoticeTimerRef = useRef<number | null>(null);
@@ -140,8 +155,19 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
     });
   }, [products, search, selectedCategory]);
 
-  const addToCart = (product: Product, variantLabel?: string, variantPrice?: number) => {
-    const price = variantPrice ?? product.sellingPrice;
+  const addToCart = (
+    product: Product,
+    variantLabel?: string,
+    variantPrice?: number,
+    options?: AddToCartOptions
+  ) => {
+    const fixedPrice = Math.max(0, Number(options?.fixedPrice ?? variantPrice ?? product.sellingPrice) || 0);
+    const unitPrice =
+      options?.customUnitPrice !== undefined
+        ? Math.max(0, Math.round(options.customUnitPrice * 100) / 100)
+        : fixedPrice;
+    const qtyToAdd = options?.quantity && options.quantity > 0 ? Math.round(options.quantity * 100) / 100 : 1;
+    const discToAdd = options?.discount && options.discount > 0 ? Math.round(options.discount * 100) / 100 : 0;
     const taxRate = 0;
     const chipKey = `${product.id}::${variantLabel || 'BASE'}`;
     const nonce = Date.now() + Math.random();
@@ -151,17 +177,30 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
     chipTimerRef.current = window.setTimeout(() => setPressedChip(null), 700);
 
     if (onAddToCart) {
-      onAddToCart(product, variantLabel, price);
+      onAddToCart(product, variantLabel, variantPrice, {
+        quantity: qtyToAdd,
+        customUnitPrice: unitPrice,
+        discount: discToAdd,
+        fixedPrice,
+      });
       return;
     }
 
     setCart((prev) => {
       const idx = prev.findIndex(
-        (item) => item.productId === product.id && (item.variantLabel || '') === (variantLabel || '')
+        (item) =>
+          item.productId === product.id &&
+          (item.variantLabel || '') === (variantLabel || '') &&
+          Math.abs(item.unitPrice - unitPrice) < 0.005
       );
       if (idx >= 0) {
         const nextCart = [...prev];
-        nextCart[idx] = { ...nextCart[idx], quantity: nextCart[idx].quantity + 1 };
+        nextCart[idx] = {
+          ...nextCart[idx],
+          fixedPrice: nextCart[idx].fixedPrice ?? fixedPrice,
+          quantity: Math.round((nextCart[idx].quantity + qtyToAdd) * 100) / 100,
+          discount: Math.round(((nextCart[idx].discount || 0) + discToAdd) * 100) / 100,
+        };
         return nextCart;
       }
       return [
@@ -173,9 +212,10 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
           variantLabel,
           barcode: product.barcode,
           imageUrl: product.imageUrl || '',
-          quantity: 1,
-          unitPrice: price,
-          discount: 0,
+          quantity: qtyToAdd,
+          fixedPrice,
+          unitPrice,
+          discount: discToAdd,
           taxRate,
         },
       ];
@@ -249,6 +289,21 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   };
 
   const totalUnitsInCart = useMemo(() => cart.reduce((sum, i) => sum + i.quantity, 0), [cart]);
+
+  const resolveCartItemFixedPrice = (item: CartItemInput, prod?: Product): number => {
+    if (typeof item.fixedPrice === 'number' && Number.isFinite(item.fixedPrice) && item.fixedPrice >= 0) {
+      return item.fixedPrice;
+    }
+    if (prod) {
+      const parsedVars = parseVariants(prod.variantsSummary);
+      if (item.variantLabel) {
+        const mv = parsedVars.find((v) => v.label === item.variantLabel);
+        if (mv) return mv.price;
+      }
+      return prod.sellingPrice;
+    }
+    return item.unitPrice;
+  };
 
   const totals = useMemo(() => {
     let subtotal = 0;
@@ -777,7 +832,8 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                               : 'bg-[#0A2240] hover:bg-[#0A2240] text-white'
                           }`}
                         >
-                          <span>{tr(language, '+ Add to Bill', '+ బిల్‌లో చేర్చండి')}</span>
+                          <span>{tr(language, '+ Add Fixed Price', '+ స్థిర ధరతో చేర్చండి')}</span>
+                          <span className="font-mono font-bold text-sky-200">₹{product.sellingPrice}</span>
                           {inCartQty > 0 && (
                             <motion.span
                               key={inCartQty}
@@ -792,6 +848,48 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                       );
                     })()
                   )}
+
+                  {/* Quick Fixed Price / Reduce & Direct Add Option (Both Staff & Owner) */}
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setAdjustProductId((prev) => (prev === product.id ? null : product.id))
+                      }
+                      className={`w-full py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center justify-between transition ${
+                        adjustProductId === product.id
+                          ? 'bg-[#0A2240] text-white border-[#0A2240]'
+                          : 'bg-white dark:bg-slate-900 border-[#DFD7CC] dark:border-slate-700 text-[#0A2240] dark:text-slate-200 hover:border-[#0A2240]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <SlidersHorizontal className="w-3 h-3" />
+                        {tr(language, 'Reduce Price / Direct Discount', 'ధర తగ్గించి / నేరుగా డిస్కౌంట్ చేర్చు')}
+                      </span>
+                      <span className="font-mono text-[10px] opacity-80">
+                        {adjustProductId === product.id
+                          ? tr(language, 'Hide', 'దాచు')
+                          : tr(language, 'Fixed ₹' + product.sellingPrice, 'స్థిర ₹' + product.sellingPrice)}
+                      </span>
+                    </button>
+
+                    {adjustProductId === product.id && (
+                      <ProductQuickAdjustBar
+                        product={product}
+                        variants={variants}
+                        language={language}
+                        onDirectAdd={(variantLabel, fixedPrice, unitPrice, quantity, discount) => {
+                          addToCart(product, variantLabel, fixedPrice, {
+                            fixedPrice,
+                            customUnitPrice: unitPrice,
+                            quantity,
+                            discount,
+                          });
+                          setAdjustProductId(null);
+                        }}
+                      />
+                    )}
+                  </div>
                 </motion.div>
               );
               })
@@ -936,9 +1034,13 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                     language
                   );
                   const cartVariantText = translateVariantLabel(item.variantLabel, language);
+                  const fixedPrice = resolveCartItemFixedPrice(item, matchedProd);
+                  const reducePerPc = Math.max(0, Math.round((fixedPrice - item.unitPrice) * 100) / 100);
+                  const lineNet = Math.max(0, item.quantity * item.unitPrice - (item.discount || 0));
+                  const isPriceModified = Math.abs(item.unitPrice - fixedPrice) >= 0.01 || (item.discount || 0) > 0;
                   return (
                     <motion.div
-                      key={`${item.productId}-${item.variantLabel || 'BASE'}`}
+                      key={`${item.productId}-${item.variantLabel || 'BASE'}-${idx}`}
                       layout="position"
                       initial={{ opacity: 0, y: 8, scale: 0.97 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -946,7 +1048,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                       transition={{ duration: 0.2 }}
                       className="p-3 rounded-xl border border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950 space-y-2"
                     >
-                      <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <img
                             src={imgSrc}
@@ -956,31 +1058,42 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                               const fallback = getDefaultProductImage(item.productName);
                               if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
                             }}
-                            className="w-11 h-11 rounded-lg object-cover border border-[#E5DDD3] dark:border-slate-700 bg-white shrink-0"
+                            className="w-10 h-10 rounded-lg object-cover border border-[#E5DDD3] dark:border-slate-700 bg-white shrink-0"
                           />
                           <div className="min-w-0">
                             <div className="text-xs font-semibold text-[#0A2240] dark:text-white truncate">
                               {cartItemTitle} {cartVariantText ? `(${cartVariantText})` : ''}
                             </div>
-                            <div className="mt-1 flex items-center gap-1.5 text-[11px] font-mono text-[#6D665E]">
-                              <span>{tr(language, 'Rate ₹', 'ధర ₹')}</span>
-                              <input
-                                type="number"
-                                min={0}
-                                step="0.01"
-                                aria-label={tr(language, `Price for ${cartItemTitle}`, `${cartItemTitle} ధర`)}
-                                value={item.unitPrice}
-                                onChange={(e) =>
-                                  updateCartItem(idx, {
-                                    unitPrice: Math.max(0, Number(e.target.value) || 0),
-                                  })
-                                }
-                                className="w-20 px-1.5 py-0.5 font-mono text-xs font-semibold rounded-md border border-[#DFD7CC] bg-white text-[#0A2240] focus:outline-none focus:ring-1 focus:ring-[#0A2240]"
-                              />
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                              <span className="px-1.5 py-0.5 rounded bg-[#E5DDD3]/60 dark:bg-slate-800 text-[#0A2240] dark:text-slate-200 font-semibold">
+                                {tr(language, 'Fixed', 'స్థిర ధర')}: ₹{fixedPrice.toFixed(2)}
+                              </span>
+                              {reducePerPc > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#E7F6EC] dark:bg-emerald-950/60 text-[#15803D] dark:text-emerald-300 font-semibold">
+                                  -₹{reducePerPc.toFixed(2)}/{tr(language, 'pc', 'పీస్')}
+                                </span>
+                              )}
+                              {isPriceModified && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateCartItem(idx, {
+                                      fixedPrice,
+                                      unitPrice: fixedPrice,
+                                      discount: 0,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 border border-[#DFD7CC] dark:border-slate-700 text-[#9A4307] dark:text-sky-400 hover:underline font-sans font-semibold"
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5" />
+                                  {tr(language, 'Reset', 'రీసెట్')}
+                                </button>
+                              )}
                             </div>
                           </div>
                         </div>
                         <button
+                          type="button"
                           onClick={() => removeCartItem(idx)}
                           className="text-[#8A8279] hover:text-[#C23B2B] p-1"
                           aria-label={tr(language, 'Remove item', 'తొలగించండి')}
@@ -988,9 +1101,77 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <div className="flex items-center justify-between gap-2">
+
+                      {/* Fixed Price Reduction & Direct Bill Price Controls */}
+                      <div className="grid grid-cols-3 gap-2 text-[11px]">
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6D665E] dark:text-slate-400 mb-0.5">
+                            {tr(language, 'Reduce (₹/pc)', 'తగ్గింపు (₹/పీస్)')}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={reducePerPc === 0 ? '' : reducePerPc}
+                            placeholder="0"
+                            aria-label={tr(language, `Reduce per piece for ${cartItemTitle}`, `${cartItemTitle} ధర తగ్గింపు`)}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              const red = raw === '' ? 0 : Math.max(0, Number(raw) || 0);
+                              const nextRate = Math.max(0, Math.round((fixedPrice - red) * 100) / 100);
+                              updateCartItem(idx, {
+                                fixedPrice,
+                                unitPrice: nextRate,
+                              });
+                            }}
+                            className="w-full px-2 py-1 font-mono text-xs font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#15803D] dark:text-emerald-400 focus:outline-none focus:ring-1 focus:ring-[#0A2240]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6D665E] dark:text-slate-400 mb-0.5">
+                            {tr(language, 'Bill Rate (₹)', 'బిల్ ధర (₹)')}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            aria-label={tr(language, `Price for ${cartItemTitle}`, `${cartItemTitle} ధర`)}
+                            value={item.unitPrice}
+                            onChange={(e) =>
+                              updateCartItem(idx, {
+                                fixedPrice,
+                                unitPrice: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full px-2 py-1 font-mono text-xs font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0A2240] dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-[#0A2240]"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6D665E] dark:text-slate-400 mb-0.5">
+                            {tr(language, 'Direct Disc (₹)', 'నేరుగా డిస్కౌంట్ (₹)')}
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={item.discount === 0 ? '' : item.discount}
+                            placeholder="0"
+                            onChange={(e) =>
+                              updateCartItem(idx, {
+                                discount: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full px-2 py-1 font-mono text-xs font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#9A4307] dark:text-amber-400 focus:outline-none focus:ring-1 focus:ring-[#0A2240]"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                         <div className="flex items-center gap-1">
                           <button
+                            type="button"
                             onClick={() => updateCartItem(idx, { quantity: Math.max(1, item.quantity - 1) })}
                             className="p-1.5 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
                           >
@@ -1006,25 +1187,38 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                             className="w-12 text-center font-mono text-xs py-1 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
                           />
                           <button
+                            type="button"
                             onClick={() => updateCartItem(idx, { quantity: item.quantity + 1 })}
                             className="p-1.5 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
                           >
                             <Plus className="w-3 h-3" />
                           </button>
                         </div>
+
                         <div className="flex items-center gap-2 text-xs">
-                          <span className="text-[#6D665E]">{tr(language, 'Disc ₹', 'డిస్కౌంట్ ₹')}</span>
-                          <input
-                            type="number"
-                            min={0}
-                            value={item.discount}
-                            onChange={(e) =>
-                              updateCartItem(idx, { discount: Math.max(0, Number(e.target.value) || 0) })
-                            }
-                            className="w-16 text-right font-mono py-1 px-1.5 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
-                          />
-                          <span className="font-mono font-bold tabular-nums text-[#0A2240] dark:text-white w-20 text-right">
-                            ₹{Math.max(0, item.quantity * item.unitPrice - item.discount).toFixed(2)}
+                          {reducePerPc > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const discFromFixed = Math.round(reducePerPc * item.quantity * 100) / 100;
+                                updateCartItem(idx, {
+                                  fixedPrice,
+                                  unitPrice: fixedPrice,
+                                  discount: Math.round(((item.discount || 0) + discFromFixed) * 100) / 100,
+                                });
+                              }}
+                              title={tr(
+                                language,
+                                'Keep Fixed Rate & apply reduction as direct Discount on bill',
+                                'స్థిర ధర ఉంచి తగ్గింపును నేరుగా బిల్ డిస్కౌంట్‌గా చూపించండి'
+                              )}
+                              className="px-2 py-1 rounded-lg border border-[#C5E8D1] dark:border-emerald-800 bg-[#E7F6EC] dark:bg-emerald-950/40 text-[#15803D] dark:text-emerald-300 text-[10px] font-semibold hover:opacity-90 transition"
+                            >
+                              {tr(language, 'As Disc', 'డిస్కౌంట్‌గా')}
+                            </button>
+                          )}
+                          <span className="font-mono font-bold tabular-nums text-[#0A2240] dark:text-white text-right">
+                            ₹{lineNet.toFixed(2)}
                           </span>
                         </div>
                       </div>
@@ -1039,7 +1233,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
           <div className="space-y-3 pt-3 border-t border-[#E5DDD3] dark:border-slate-800 text-xs">
             <div>
               <label className="block text-[#6D665E] mb-1">
-                {tr(language, 'Extra Discount (₹)', 'అదనపు డిస్కౌంట్ (₹)')}
+                {tr(language, 'Direct Bill Discount (₹)', 'నేరుగా బిల్ డిస్కౌంట్ (₹)')}
               </label>
               <input
                 type="number"
@@ -1491,5 +1685,156 @@ const QuickCustomerModal: React.FC<{
       </form>
     </div>
     </ModalPortal>
+  );
+};
+
+const ProductQuickAdjustBar: React.FC<{
+  product: Product;
+  variants: { label: string; price: number }[];
+  language: 'en' | 'te';
+  onDirectAdd: (
+    variantLabel: string | undefined,
+    fixedPrice: number,
+    unitPrice: number,
+    quantity: number,
+    discount: number
+  ) => void;
+}> = ({ product, variants, language, onDirectAdd }) => {
+  const [selectedVar, setSelectedVar] = useState<string>(variants[0]?.label || '');
+  const fixedPrice = useMemo(() => {
+    if (variants.length > 0) {
+      const found = variants.find((v) => v.label === selectedVar);
+      return found ? found.price : variants[0].price;
+    }
+    return product.sellingPrice;
+  }, [variants, selectedVar, product.sellingPrice]);
+
+  const [qty, setQty] = useState<number>(1);
+  const [unitPrice, setUnitPrice] = useState<number>(fixedPrice);
+  const [discount, setDiscount] = useState<number>(0);
+
+  useEffect(() => {
+    setUnitPrice(fixedPrice);
+    setDiscount(0);
+  }, [fixedPrice]);
+
+  const reducePerPc = Math.max(0, Math.round((fixedPrice - unitPrice) * 100) / 100);
+  const lineTotal = Math.max(0, Math.round((qty * unitPrice - discount) * 100) / 100);
+
+  return (
+    <div className="mt-2 p-2.5 rounded-xl border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 space-y-2 text-[11px]">
+      {variants.length > 0 && (
+        <select
+          value={selectedVar}
+          onChange={(e) => setSelectedVar(e.target.value)}
+          className="w-full px-2 py-1 rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-slate-100 font-semibold"
+        >
+          {variants.map((v) => (
+            <option key={v.label} value={v.label}>
+              {translateVariantLabel(v.label, language)} — {tr(language, 'Fixed', 'స్థిర')} ₹{v.price}
+            </option>
+          ))}
+        </select>
+      )}
+
+      <div className="flex items-center justify-between text-[10px] font-mono">
+        <span className="text-[#6D665E] dark:text-slate-400">
+          {tr(language, 'Fixed Price', 'స్థిర ధర')}:{' '}
+          <strong className="text-[#0A2240] dark:text-white">₹{fixedPrice.toFixed(2)}</strong>
+        </span>
+        {reducePerPc > 0 && (
+          <span className="text-[#15803D] dark:text-emerald-400 font-bold">
+            -₹{reducePerPc.toFixed(2)}/{tr(language, 'pc', 'పీస్')}
+          </span>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5">
+        <div>
+          <label className="block text-[10px] text-[#6D665E] dark:text-slate-400 mb-0.5">
+            {tr(language, 'Reduce (₹/pc)', 'తగ్గింపు (₹/పీస్)')}
+          </label>
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            value={reducePerPc === 0 ? '' : reducePerPc}
+            placeholder="0"
+            onChange={(e) => {
+              const r = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0);
+              setUnitPrice(Math.max(0, Math.round((fixedPrice - r) * 100) / 100));
+            }}
+            className="w-full px-2 py-1 font-mono font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#15803D] dark:text-emerald-400"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[10px] text-[#6D665E] dark:text-slate-400 mb-0.5">
+            {tr(language, 'Bill Price (₹)', 'బిల్ ధర (₹)')}
+          </label>
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            value={unitPrice}
+            onChange={(e) => setUnitPrice(Math.max(0, Number(e.target.value) || 0))}
+            className="w-full px-2 py-1 font-mono font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-white"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[10px] text-[#6D665E] dark:text-slate-400 mb-0.5">
+            {tr(language, 'Qty', 'పరిమాణం')}
+          </label>
+          <input
+            type="number"
+            min={1}
+            value={qty}
+            onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
+            className="w-full px-2 py-1 font-mono font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-white"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[10px] text-[#6D665E] dark:text-slate-400 mb-0.5">
+            {tr(language, 'Direct Disc (₹)', 'నేరుగా డిస్కౌంట్ (₹)')}
+          </label>
+          <input
+            type="number"
+            min={0}
+            step="0.01"
+            value={discount === 0 ? '' : discount}
+            placeholder="0"
+            onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
+            className="w-full px-2 py-1 font-mono font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#9A4307] dark:text-amber-400"
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5 pt-0.5">
+        {reducePerPc > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              const moveDisc = Math.round(reducePerPc * qty * 100) / 100;
+              onDirectAdd(variants.length > 0 ? selectedVar : undefined, fixedPrice, fixedPrice, qty, discount + moveDisc);
+            }}
+            className="px-2.5 py-1.5 rounded-lg border border-[#C5E8D1] dark:border-emerald-800 bg-[#E7F6EC] dark:bg-emerald-950/50 text-[#15803D] dark:text-emerald-300 font-semibold text-[10px] shrink-0"
+          >
+            {tr(language, 'Add Fixed + Disc', 'స్థిర ధర + డిస్కౌంట్')}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() =>
+            onDirectAdd(variants.length > 0 ? selectedVar : undefined, fixedPrice, unitPrice, qty, discount)
+          }
+          className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#0A2240] hover:bg-[#13325B] text-white font-bold text-[11px] flex items-center justify-center gap-1.5"
+        >
+          <span>{tr(language, 'Add to Bill', 'బిల్‌లో చేర్చండి')}</span>
+          <span className="font-mono">₹{lineTotal.toFixed(2)}</span>
+        </button>
+      </div>
+    </div>
   );
 };

@@ -1,13 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
-  CheckCheck,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Copy,
   ExternalLink,
-  Eye,
   Image as ImageIcon,
   MessageCircle,
   MessageSquare,
@@ -35,7 +31,6 @@ import { resolveBusinessLogoUrl } from '../lib/seedData';
 import {
   buildWhatsAppDirectUrl,
   buildWhatsAppReceiptText,
-  buildWhatsAppThankYouText,
   formatReadableWhatsAppPhone,
   formatWhatsAppPhone,
   openExternalLinkSafely,
@@ -56,49 +51,6 @@ import {
   translateVariantLabel,
 } from '../lib/i18n';
 
-function renderFormattedWhatsAppLine(line: string, lineKey: number): React.ReactNode {
-  if (line.trim() === '') {
-    return <div key={lineKey} className="h-2" />;
-  }
-  if (/^-{6,}$/.test(line.trim())) {
-    return <div key={lineKey} className="my-1.5 border-t border-dashed border-emerald-700/25 dark:border-emerald-200/20" />;
-  }
-
-  // Safely tokenize *bold* spans and https:// links into React elements
-  const tokenRegex = /(\*[^*\n]+\*|https?:\/\/[^\s]+)/g;
-  const parts = line.split(tokenRegex);
-
-  return (
-    <div key={lineKey} className="whitespace-pre-wrap">
-      {parts.map((part, idx) => {
-        if (!part) return null;
-        if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-          return (
-            <strong key={idx} className="font-bold text-[#0A2240] dark:text-white">
-              {part.slice(1, -1)}
-            </strong>
-          );
-        }
-        if (/^https?:\/\//i.test(part)) {
-          return (
-            <span
-              key={idx}
-              className="text-[#027EB5] dark:text-sky-300 underline break-all font-medium"
-            >
-              {part}
-            </span>
-          );
-        }
-        return <React.Fragment key={idx}>{part}</React.Fragment>;
-      })}
-    </div>
-  );
-}
-
-function renderFormattedWhatsAppMessage(text: string): React.ReactNode {
-  return text.split('\n').map((line, index) => renderFormattedWhatsAppLine(line, index));
-}
-
 interface PostBillActionsModalProps {
   bill: Bill | null;
   items: BillItem[];
@@ -110,23 +62,15 @@ export const PostBillActionsModal: React.FC<PostBillActionsModalProps> = ({
   bill,
   items,
   onClose,
-  justSaved = false,
 }) => {
   const { business, businessSettings, upiSetting, products, logMessageDispatch } = useBillingData();
   const { language, isAdmin } = useAuth();
-  const autoWhatsAppThankYouEnabled = businessSettings?.autoWhatsAppThankYou !== false;
-  const shouldAutoTriggerThankYou = justSaved && autoWhatsAppThankYouEnabled;
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [viewMode, setViewMode] = useState<'a4' | 'thermal'>('a4');
   const [thermalWidth, setThermalWidth] = useState<'58mm' | '80mm'>(businessSettings?.paperWidth || '80mm');
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedWaText, setCopiedWaText] = useState(false);
-  const [showWaPreview, setShowWaPreview] = useState(!justSaved || autoWhatsAppThankYouEnabled);
-  const [waMessageMode, setWaMessageMode] = useState<'thank_you' | 'full_receipt'>(
-    shouldAutoTriggerThankYou ? 'thank_you' : 'full_receipt'
-  );
   const [sendingSms, setSendingSms] = useState(false);
   const [sharingImage, setSharingImage] = useState(false);
   const [whatsappMobile, setWhatsappMobile] = useState(bill?.customerMobile || '');
@@ -134,11 +78,7 @@ export const PostBillActionsModal: React.FC<PostBillActionsModalProps> = ({
   useEffect(() => {
     setWhatsappMobile(bill?.customerMobile || '');
     setStatusBanner(null);
-    setCopiedWaText(false);
-    const autoTrigger = justSaved && autoWhatsAppThankYouEnabled;
-    setWaMessageMode(autoTrigger ? 'thank_you' : 'full_receipt');
-    setShowWaPreview(!justSaved || autoWhatsAppThankYouEnabled);
-  }, [bill?.id, bill?.customerMobile, justSaved, autoWhatsAppThankYouEnabled]);
+  }, [bill?.id, bill?.customerMobile]);
 
   const productImagesMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -175,12 +115,6 @@ export const PostBillActionsModal: React.FC<PostBillActionsModalProps> = ({
   const methodDisplay = translatePaymentMethod(bill.paymentMethod, language);
   const effectiveMobile = (whatsappMobile || bill.customerMobile || '').trim();
   const waTarget = formatWhatsAppPhone(effectiveMobile);
-  const thankYouText = buildWhatsAppThankYouText({
-    bill,
-    business,
-    publicUrl,
-    language,
-  });
   const fullReceiptText = buildWhatsAppReceiptText({
     bill,
     items,
@@ -189,8 +123,7 @@ export const PostBillActionsModal: React.FC<PostBillActionsModalProps> = ({
     publicUrl,
     language,
   });
-  const activeWhatsAppText = waMessageMode === 'thank_you' ? thankYouText : fullReceiptText;
-  const directWhatsAppUrl = buildWhatsAppDirectUrl(effectiveMobile, activeWhatsAppText);
+  const directWhatsAppUrl = buildWhatsAppDirectUrl(effectiveMobile, fullReceiptText);
   const upiPayUri =
     isDue && upiSetting?.upiId
       ? buildUpiUri({
@@ -217,7 +150,7 @@ export const PostBillActionsModal: React.FC<PostBillActionsModalProps> = ({
         recipientMobile: effectiveMobile || waTarget,
         billId: bill.id,
         billNumber: bill.billNumber,
-        messageBody: activeWhatsAppText,
+        messageBody: fullReceiptText,
         status: 'opened_share_screen',
       });
       setStatusBanner({
@@ -425,17 +358,6 @@ export const PostBillActionsModal: React.FC<PostBillActionsModalProps> = ({
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  const handleCopyWhatsAppText = async () => {
-    await navigator.clipboard.writeText(activeWhatsAppText);
-    setCopiedWaText(true);
-    setTimeout(() => setCopiedWaText(false), 2000);
-  };
-
-  const previewTimeLabel = new Date().toLocaleTimeString(language === 'te' ? 'te-IN' : 'en-IN', {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-
   return (
     <ModalPortal>
     <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/65 p-1.5 sm:p-4 overflow-y-auto">
@@ -460,20 +382,7 @@ export const PostBillActionsModal: React.FC<PostBillActionsModalProps> = ({
 
         <div className="flex-1 overflow-y-auto">
         {/* 1-Click Direct WhatsApp Customer Share Bar (Works for Saved & Unsaved Numbers) */}
-        <div className="no-print p-3 sm:px-4 sm:py-3 border-b border-[#C5E8D1]/80 dark:border-emerald-900 bg-[#E7F6EC]/75 dark:bg-emerald-950/30 space-y-2.5">
-          {shouldAutoTriggerThankYou && (
-            <div className="px-3 py-2 rounded-xl bg-emerald-600/10 dark:bg-emerald-500/15 border border-emerald-500/30 text-emerald-900 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[#15803D] dark:text-emerald-400 shrink-0" />
-              <span>
-                {tr(
-                  language,
-                  `Invoice ${bill.billNumber} saved! Auto-Send WhatsApp 'Thank You' preview is ready below — review and confirm to send.`,
-                  `ఇన్వాయిస్ ${bill.billNumber} సేవ్ చేయబడింది! వాట్సాప్ 'ధన్యవాదాలు' మెసేజ్ ప్రివ్యూ క్రింద సిద్ధంగా ఉంది — సరిచూసి పంపడానికి నిర్ధారించండి.`
-                )}
-              </span>
-            </div>
-          )}
-
+        <div className="no-print p-3 sm:px-4 sm:py-3 border-b border-[#C5E8D1]/80 dark:border-emerald-900 bg-[#E7F6EC]/75 dark:bg-emerald-950/30">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
             <div className="flex-1 flex items-center gap-2 bg-white dark:bg-slate-900 border border-[#C5E8D1] dark:border-emerald-800 rounded-xl px-3 py-1.5">
               <MessageCircle className="w-4 h-4 text-[#16A34A] shrink-0" />
@@ -499,107 +408,14 @@ export const PostBillActionsModal: React.FC<PostBillActionsModalProps> = ({
             >
               <MessageCircle className="w-4 h-4" />
               {waTarget
-                ? waMessageMode === 'thank_you'
-                  ? tr(
-                      language,
-                      `Confirm & Send (${formatReadableWhatsAppPhone(effectiveMobile)})`,
-                      `నిర్ధారించి పంపండి (${formatReadableWhatsAppPhone(effectiveMobile)})`
-                    )
-                  : tr(
-                      language,
-                      `Send Receipt (${formatReadableWhatsAppPhone(effectiveMobile)})`,
-                      `రసీదు పంపండి (${formatReadableWhatsAppPhone(effectiveMobile)})`
-                    )
-                : waMessageMode === 'thank_you'
-                ? tr(language, 'Confirm & Send on WhatsApp', 'నిర్ధారించి వాట్సాప్‌లో పంపండి')
+                ? tr(
+                    language,
+                    `Send Receipt (${formatReadableWhatsAppPhone(effectiveMobile)})`,
+                    `రసీదు పంపండి (${formatReadableWhatsAppPhone(effectiveMobile)})`
+                  )
                 : tr(language, 'Send on WhatsApp (1-Click)', 'వాట్సాప్‌లో పంపండి (1-క్లిక్)')}
             </a>
           </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-white/90 dark:bg-slate-900 border border-[#C5E8D1] dark:border-emerald-800">
-              <button
-                type="button"
-                onClick={() => setWaMessageMode('thank_you')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
-                  waMessageMode === 'thank_you'
-                    ? 'bg-[#16A34A] text-white shadow-sm'
-                    : 'text-emerald-900 dark:text-emerald-300 hover:bg-[#E7F6EC] dark:hover:bg-emerald-950/60'
-                }`}
-              >
-                {tr(language, 'Thank You + Link', 'ధన్యవాదాలు + లింక్')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setWaMessageMode('full_receipt')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition ${
-                  waMessageMode === 'full_receipt'
-                    ? 'bg-[#16A34A] text-white shadow-sm'
-                    : 'text-emerald-900 dark:text-emerald-300 hover:bg-[#E7F6EC] dark:hover:bg-emerald-950/60'
-                }`}
-              >
-                {tr(language, 'Full Itemized Receipt', 'పూర్తి రసీదు')}
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowWaPreview((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white/90 dark:bg-slate-900 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold hover:bg-emerald-100/70 dark:hover:bg-emerald-950/60 transition shrink-0"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>
-                {showWaPreview
-                  ? tr(language, 'Hide Message Preview', 'మెసేజ్ ప్రివ్యూ దాచండి')
-                  : tr(language, 'Preview WhatsApp Message', 'వాట్సాప్ మెసేజ్ ప్రివ్యూ')}
-              </span>
-              {showWaPreview ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            </button>
-          </div>
-
-          {showWaPreview && (
-            <div className="rounded-xl border border-[#C5E8D1] dark:border-emerald-800/80 overflow-hidden shadow-sm bg-[#EFEAE2] dark:bg-[#0B141A]">
-              {/* WhatsApp Preview Header */}
-              <div className="px-3 py-2 bg-[#075E54] dark:bg-[#202C33] text-white flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <div className="w-7 h-7 rounded-full bg-emerald-500/30 border border-white/25 flex items-center justify-center text-xs font-bold shrink-0">
-                    {custDisplay.slice(0, 1).toUpperCase()}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">
-                      {tr(language, 'WhatsApp Preview', 'వాట్సాప్ ప్రివ్యూ')} · {custDisplay}
-                    </div>
-                    <div className="text-[10px] text-emerald-100/90 font-mono truncate">
-                      {waTarget
-                        ? formatReadableWhatsAppPhone(effectiveMobile)
-                        : tr(language, 'Select recipient in WhatsApp', 'వాట్సాప్‌లో స్వీకర్తను ఎంచుకోండి')}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCopyWhatsAppText}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold transition shrink-0"
-                >
-                  {copiedWaText ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                  {copiedWaText ? tr(language, 'Copied', 'కాపీ అయింది') : tr(language, 'Copy Text', 'టెక్స్ట్ కాపీ')}
-                </button>
-              </div>
-
-              {/* WhatsApp Outgoing Chat Bubble */}
-              <div className="p-2.5 sm:p-3 max-h-40 overflow-y-auto flex justify-end">
-                <div className="relative max-w-[94%] sm:max-w-[82%] rounded-xl rounded-tr-none bg-[#D9FDD3] dark:bg-[#005C4B] text-[#0A2240] dark:text-slate-100 px-3 py-2 shadow-sm border border-[#C5E8D1]/70 dark:border-emerald-900/60">
-                  <div className="text-xs leading-relaxed break-words space-y-0.5">
-                    {renderFormattedWhatsAppMessage(activeWhatsAppText)}
-                  </div>
-                  <div className="mt-1.5 flex items-center justify-end gap-1 text-[10px] text-[#6D665E] dark:text-emerald-200/80 font-mono">
-                    <span>{previewTimeLabel}</span>
-                    <CheckCheck className="w-3.5 h-3.5 text-[#0284C7] dark:text-sky-300" />
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Action Toolbar */}

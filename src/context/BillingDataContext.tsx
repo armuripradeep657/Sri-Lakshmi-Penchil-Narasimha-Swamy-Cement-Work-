@@ -100,6 +100,7 @@ export interface CartItemInput {
   barcode?: string;
   imageUrl?: string;
   quantity: number;
+  fixedPrice?: number;
   unitPrice: number;
   discount: number;
   taxRate: number;

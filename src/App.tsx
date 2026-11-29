@@ -141,20 +141,39 @@ const AuthenticatedShell: React.FC = () => {
 
   const cartToastTimerRef = useRef<number | null>(null);
 
-  const handleAddToCart = (product: Product, variantLabel?: string, variantPrice?: number) => {
-    const price = variantPrice ?? product.sellingPrice;
+  const handleAddToCart = (
+    product: Product,
+    variantLabel?: string,
+    variantPrice?: number,
+    options?: { quantity?: number; customUnitPrice?: number; discount?: number; fixedPrice?: number }
+  ) => {
+    const fixedPrice = Math.max(0, Number(options?.fixedPrice ?? variantPrice ?? product.sellingPrice) || 0);
+    const unitPrice =
+      options?.customUnitPrice !== undefined
+        ? Math.max(0, Math.round(options.customUnitPrice * 100) / 100)
+        : fixedPrice;
+    const qtyToAdd = options?.quantity && options.quantity > 0 ? Math.round(options.quantity * 100) / 100 : 1;
+    const discToAdd = options?.discount && options.discount > 0 ? Math.round(options.discount * 100) / 100 : 0;
     const taxRate = 0;
     const displayProdName = translateProductName(product, language);
     const displayVariant = translateVariantLabel(variantLabel, language);
 
     setCart((prev) => {
       const idx = prev.findIndex(
-        (item) => item.productId === product.id && (item.variantLabel || '') === (variantLabel || '')
+        (item) =>
+          item.productId === product.id &&
+          (item.variantLabel || '') === (variantLabel || '') &&
+          Math.abs(item.unitPrice - unitPrice) < 0.005
       );
       let nextCart: CartItemInput[];
       if (idx >= 0) {
         nextCart = [...prev];
-        nextCart[idx] = { ...nextCart[idx], quantity: nextCart[idx].quantity + 1 };
+        nextCart[idx] = {
+          ...nextCart[idx],
+          fixedPrice: nextCart[idx].fixedPrice ?? fixedPrice,
+          quantity: Math.round((nextCart[idx].quantity + qtyToAdd) * 100) / 100,
+          discount: Math.round(((nextCart[idx].discount || 0) + discToAdd) * 100) / 100,
+        };
       } else {
         nextCart = [
           ...prev,
@@ -165,9 +184,10 @@ const AuthenticatedShell: React.FC = () => {
             variantLabel,
             barcode: product.barcode,
             imageUrl: product.imageUrl || '',
-            quantity: 1,
-            unitPrice: price,
-            discount: 0,
+            quantity: qtyToAdd,
+            fixedPrice,
+            unitPrice,
+            discount: discToAdd,
             taxRate,
           },
         ];
@@ -183,7 +203,10 @@ const AuthenticatedShell: React.FC = () => {
       setCartPopToast({
         id: Date.now() + Math.random(),
         title: displayVariant ? `${displayProdName} · ${displayVariant}` : displayProdName,
-        subtitle: tr(language, `Added ₹${price}`, `₹${price} జోడించబడింది`),
+        subtitle:
+          unitPrice < fixedPrice
+            ? tr(language, `Added ₹${unitPrice} (Fixed ₹${fixedPrice})`, `₹${unitPrice} జోడించబడింది (స్థిర ధర ₹${fixedPrice})`)
+            : tr(language, `Added ₹${unitPrice}`, `₹${unitPrice} జోడించబడింది`),
         thumb: resolveProductImage(product),
         fallbackThumb: getDefaultProductImage(product.name, product.category),
         totalUnits: nextUnits,

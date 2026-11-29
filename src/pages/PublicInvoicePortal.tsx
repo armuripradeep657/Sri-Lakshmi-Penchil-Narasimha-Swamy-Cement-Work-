@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import { db } from '../lib/firebase';
+import { db, isTransientFirestoreNetworkError } from '../lib/firebase';
 import { buildPhonePeUri, buildUpiUri, formatCurrency, loadFadedWatermarkDataUrl } from '../lib/upiAndExport';
 import {
   drawCode128OnCanvas,
@@ -141,6 +141,16 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
         }
       },
       (err) => {
+        if (isTransientFirestoreNetworkError(err)) {
+          setLoading(false);
+          setError((prev) =>
+            prev ||
+            (language === 'te'
+              ? 'ఇంటర్నెట్ కనెక్షన్ అందుబాటులో లేదు. నెట్‌వర్క్ వచ్చిన వెంటనే ఇన్వాయిస్ లోడ్ అవుతుంది.'
+              : 'Network temporarily unavailable. The invoice will load automatically when online.')
+          );
+          return;
+        }
         setError(
           err instanceof Error
             ? err.message

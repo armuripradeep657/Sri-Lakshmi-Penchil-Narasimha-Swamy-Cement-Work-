@@ -482,6 +482,10 @@ export const PaperListCameraModal: React.FC<PaperListCameraModalProps> = ({
     validSelectedRows.forEach((r) => {
       const prod = productMap.get(r.productId);
       if (!prod) return;
+      const matchedVariant = r.variantLabel
+        ? parseVariants(prod.variantsSummary).find((v) => v.label === r.variantLabel)
+        : undefined;
+      const resolvedFixed = matchedVariant ? matchedVariant.price : prod.sellingPrice;
       cartItems.push({
         productId: prod.id,
         productCode: prod.productCode,
@@ -490,6 +494,7 @@ export const PaperListCameraModal: React.FC<PaperListCameraModalProps> = ({
         barcode: prod.barcode,
         imageUrl: prod.imageUrl || '',
         quantity: Math.max(0.01, Math.round(r.quantity * 100) / 100),
+        fixedPrice: Math.max(0, Math.round(resolvedFixed * 100) / 100),
         unitPrice: Math.max(0, Math.round(r.unitPrice * 100) / 100),
         discount: 0,
         taxRate: 0,

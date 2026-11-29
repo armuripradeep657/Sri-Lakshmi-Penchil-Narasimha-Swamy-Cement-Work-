@@ -2,6 +2,7 @@ import { initializeApp, getApps } from 'firebase/app';
 import { Auth, getAuth, GoogleAuthProvider, inMemoryPersistence, initializeAuth } from 'firebase/auth';
 import {
   doc,
+  enableNetwork,
   Firestore,
   getDocFromServer,
   getFirestore,
@@ -9,11 +10,16 @@ import {
   memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
+  setLogLevel,
   waitForPendingWrites,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+// Keep SDK internal transient network/backoff warnings from flooding console.error;
+// real permission & operation failures are surfaced via handleFirestoreError().
+setLogLevel('silent');
 
 function createFirestoreInstance(): Firestore {
   try {
@@ -23,7 +29,7 @@ function createFirestoreInstance(): Firestore {
         localCache: persistentLocalCache({
           tabManager: persistentMultipleTabManager(),
         }),
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -33,7 +39,7 @@ function createFirestoreInstance(): Firestore {
         app,
         {
           localCache: memoryLocalCache(),
-          experimentalForceLongPolling: true,
+          experimentalAutoDetectLongPolling: true,
         },
         firebaseConfig.firestoreDatabaseId
       );
@@ -48,6 +54,22 @@ export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+if (typeof window !== 'undefined') {
+  const triggerReconnect = () => {
+    if (navigator.onLine) {
+      void enableNetwork(db).catch(() => {});
+    }
+  };
+  window.addEventListener('online', triggerReconnect);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        triggerReconnect();
+      }
+    });
+  }
+}
 
 export function getStaffProvisionerAuth(): Auth {
   const name = 'StaffProvisioner';
