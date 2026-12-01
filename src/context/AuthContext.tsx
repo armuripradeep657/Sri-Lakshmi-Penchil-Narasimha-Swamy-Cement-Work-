@@ -200,7 +200,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [userAccount, setUserAccount] = useState<UserAccount | null>(() => {
     const offlineUid = getOfflineUnlockedUid();
     if (offlineUid && !getMpinLockUid()) {
-      return getCachedUserAccount(offlineUid);
+      const cached = getCachedUserAccount(offlineUid);
+      const needsMpin = Boolean(
+        cached?.mpinEnabled &&
+          cached?.mpinHash &&
+          cached?.mpinSalt &&
+          getSessionUnlockedUid() !== offlineUid
+      );
+      if (!needsMpin) return cached;
     }
     return null;
   });
@@ -208,7 +215,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [deviceRevoked, setDeviceRevoked] = useState(false);
   const [authReady, setAuthReady] = useState<boolean>(() => {
     const offlineUid = getOfflineUnlockedUid();
-    return Boolean(offlineUid && !getMpinLockUid() && getCachedUserAccount(offlineUid));
+    if (!offlineUid || getMpinLockUid()) return false;
+    const cached = getCachedUserAccount(offlineUid);
+    if (!cached) return false;
+    const needsMpin = Boolean(
+      cached.mpinEnabled &&
+        cached.mpinHash &&
+        cached.mpinSalt &&
+        getSessionUnlockedUid() !== offlineUid
+    );
+    return !needsMpin;
   });
   const [authError, setAuthError] = useState<string | null>(null);
   const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
@@ -223,7 +239,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const activeAuthUidRef = useRef<string | null>(null);
-  const [theme] = useState<ThemeMode>('light');
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    try {
+      return localStorage.getItem('slp_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
 
   const [language, setLanguage] = useState<Language>(() => {
     try {
@@ -262,13 +284,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     const root = document.documentElement;
-    root.classList.remove('dark');
+    root.classList.toggle('dark', theme === 'dark');
     try {
-      localStorage.setItem('slp_theme', 'light');
+      localStorage.setItem('slp_theme', theme);
     } catch {
       // ignore storage errors
     }
-  }, []);
+  }, [theme]);
 
   useEffect(() => {
     try {
@@ -291,7 +313,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : 'Sri Lakshmi Penchil Narasimha Swamy Cement Work';
   }, [language]);
 
-  const toggleTheme = useCallback(() => {}, []);
+  const toggleTheme = useCallback(() => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
 
   const toggleLanguage = useCallback(() => {
     setLanguage((prev) => (prev === 'en' ? 'te' : 'en'));
@@ -491,7 +515,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!user) {
         const offlineUid = getOfflineUnlockedUid();
         const cachedOffline = offlineUid ? getCachedUserAccount(offlineUid) : null;
-        if (cachedOffline && cachedOffline.status === 'active' && getMpinLockUid() !== offlineUid) {
+        const offlineNeedsMpin = Boolean(
+          cachedOffline?.mpinEnabled &&
+            cachedOffline?.mpinHash &&
+            cachedOffline?.mpinSalt &&
+            getSessionUnlockedUid() !== offlineUid
+        );
+        if (
+          cachedOffline &&
+          cachedOffline.status === 'active' &&
+          getMpinLockUid() !== offlineUid &&
+          !offlineNeedsMpin
+        ) {
           setUserAccount(cachedOffline);
           setOfflineUnlockedUidState(offlineUid);
           setMpinLocked(false);
@@ -598,7 +633,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (accountData && accountData.status === 'active') {
           setUserAccount(accountData);
           syncSavedCredentialsFromAccount(accountData);
-          const lockedNow = getMpinLockUid() === user.uid;
+          const hasFastMpin = Boolean(
+            accountData.mpinEnabled && accountData.mpinHash && accountData.mpinSalt
+          );
+          const lockedNow =
+            getMpinLockUid() === user.uid ||
+            (hasFastMpin && getSessionUnlockedUid() !== user.uid);
           setMpinLocked(lockedNow);
           setAuthReady(true);
         }
@@ -815,7 +855,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (cached && cached.status === 'active') {
           setUserAccount(cached);
           syncSavedCredentialsFromAccount(cached);
-          setMpinLocked(getMpinLockUid() === user.uid);
+          const hasCachedMpin = Boolean(cached.mpinEnabled && cached.mpinHash && cached.mpinSalt);
+          setMpinLocked(
+            getMpinLockUid() === user.uid ||
+              (hasCachedMpin && getSessionUnlockedUid() !== user.uid)
+          );
           setAuthReady(true);
         } else {
           setAuthError(

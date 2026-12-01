@@ -1121,15 +1121,13 @@ function markMpinSetupSkipped(uid: string | null): void {
   }
 }
 
-const SPLASH_DUST: Array<{ left: string; top: string; size: number; dur: string; delay: string; dx: string }> = [
-  { left: '14%', top: '74%', size: 4, dur: '4.6s', delay: '0s', dx: '10px' },
-  { left: '26%', top: '30%', size: 3, dur: '5.2s', delay: '0.5s', dx: '-10px' },
-  { left: '72%', top: '26%', size: 4, dur: '4.8s', delay: '0.3s', dx: '12px' },
-  { left: '84%', top: '70%', size: 5, dur: '5.4s', delay: '0.8s', dx: '-12px' },
-  { left: '42%', top: '82%', size: 3, dur: '4.4s', delay: '0.2s', dx: '6px' },
-  { left: '58%', top: '18%', size: 3, dur: '5.0s', delay: '0.9s', dx: '-8px' },
-  { left: '20%', top: '52%', size: 3, dur: '4.9s', delay: '1.1s', dx: '8px' },
-  { left: '80%', top: '46%', size: 4, dur: '5.1s', delay: '0.6s', dx: '-9px' },
+const SPLASH_ORBS: Array<{ left: string; top: string; size: number; delay: number }> = [
+  { left: '22%', top: '36%', size: 6, delay: 0.1 },
+  { left: '78%', top: '33%', size: 8, delay: 0.25 },
+  { left: '19%', top: '65%', size: 5, delay: 0.4 },
+  { left: '80%', top: '60%', size: 6, delay: 0.2 },
+  { left: '49%', top: '26%', size: 5, delay: 0.35 },
+  { left: '65%', top: '72%', size: 4, delay: 0.5 },
 ];
 
 const RootRouter: React.FC = () => {
@@ -1142,7 +1140,7 @@ const RootRouter: React.FC = () => {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setLaunchSplashVisible(false);
-    }, 1500);
+    }, 1750);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -1162,73 +1160,74 @@ const RootRouter: React.FC = () => {
     if (wasOnLoginRef.current && activeUid && userAccount && !mpinLocked && !accessDeniedReason && !deviceRevoked) {
       wasOnLoginRef.current = false;
       setUnlockBurstVisible(true);
-      const timer = window.setTimeout(() => setUnlockBurstVisible(false), 760);
+      const timer = window.setTimeout(() => setUnlockBurstVisible(false), 320);
       return () => window.clearTimeout(timer);
     }
   }, [isOnLoginScreen, activeUid, userAccount, mpinLocked, accessDeniedReason, deviceRevoked]);
 
   if (!authReady || launchSplashVisible) {
     return (
-      <div className="h-[100dvh] w-full bg-gradient-to-b from-[#130A04] via-[#261507] to-[#110803] text-white flex flex-col items-center justify-center p-6 relative overflow-hidden">
-        {/* Ambient Golden Sparkles */}
+      <div className="h-[100dvh] w-full bg-[radial-gradient(circle_at_50%_46%,#FFFDF7_0%,#F6EEDB_48%,#EAE0C7_100%)] dark:bg-[radial-gradient(circle_at_50%_46%,#241A0D_0%,#171007_55%,#0F0A04_100%)] text-[#6C4E1E] dark:text-[#F4D58D] flex flex-col items-center justify-center p-6 relative overflow-hidden select-none">
+        {/* Warm Sunlit Radiating Rays Behind Emblem */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-          <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[360px] h-[360px] rounded-full bg-[radial-gradient(circle,rgba(245,193,92,0.42)_0%,rgba(217,154,46,0.14)_45%,transparent_72%)] animate-slp-halo" />
-          {SPLASH_DUST.map((s, idx) => (
-            <span
+          <div className="absolute inset-0 slp-sunburst-rays-center" />
+          <motion.div
+            animate={{ scale: [0.96, 1.05, 0.96], opacity: [0.55, 0.88, 0.55] }}
+            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
+            className="absolute top-[46%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[320px] h-[320px] sm:w-[390px] sm:h-[390px] rounded-full bg-[radial-gradient(circle,rgba(244,205,112,0.44)_0%,rgba(232,188,88,0.16)_52%,transparent_75%)]"
+          />
+          {SPLASH_ORBS.map((orb, idx) => (
+            <motion.span
               key={idx}
-              className="absolute rounded-full bg-[#FACC15] shadow-[0_0_10px_rgba(250,204,21,0.9)] animate-slp-gold-dust"
-              style={
-                {
-                  left: s.left,
-                  top: s.top,
-                  width: `${s.size}px`,
-                  height: `${s.size}px`,
-                  '--dust-dur': s.dur,
-                  '--dust-delay': s.delay,
-                  '--dust-dx': s.dx,
-                } as React.CSSProperties
-              }
+              initial={{ opacity: 0, scale: 0.4 }}
+              animate={{ opacity: [0.35, 0.9, 0.35], y: [0, -8, 0], scale: [0.9, 1.15, 0.9] }}
+              transition={{ duration: 2.8 + idx * 0.3, delay: orb.delay, repeat: Infinity, ease: 'easeInOut' }}
+              className="absolute rounded-full bg-[#D9A136] dark:bg-[#F5C15C] shadow-[0_0_8px_rgba(217,161,54,0.65)]"
+              style={{
+                left: orb.left,
+                top: orb.top,
+                width: `${orb.size}px`,
+                height: `${orb.size}px`,
+              }}
             />
           ))}
         </div>
 
         <motion.div
-          initial={{ opacity: 0, scale: 0.86 }}
+          initial={{ opacity: 0, scale: 0.9 }}
           animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-          className="relative z-10 flex flex-col items-center text-center space-y-6"
+          transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
+          className="relative z-10 flex flex-col items-center text-center"
         >
-          {/* Glowing Golden Sun Crest around Business Logo */}
-          <div className="relative w-48 h-48 sm:w-56 sm:h-56 flex items-center justify-center">
-            <svg
-              viewBox="0 0 220 220"
-              className="absolute inset-0 w-full h-full animate-slp-orbit"
-              aria-hidden="true"
-            >
-              <circle
-                cx="110"
-                cy="110"
-                r="102"
-                fill="none"
-                stroke="#F5C15C"
-                strokeOpacity="0.55"
-                strokeWidth="1.6"
-                strokeDasharray="10 9"
-              />
-              <circle cx="110" cy="8" r="4" fill="#FDE047" />
-              <circle cx="110" cy="212" r="3" fill="#F59E0B" />
-            </svg>
+          {/* Circular Business Emblem with Concentric Golden Halo Rings */}
+          <div className="relative w-60 h-60 sm:w-68 sm:h-68 flex items-center justify-center">
+            {/* Outer Thin Golden Ring */}
             <motion.div
               aria-hidden="true"
-              animate={{ scale: [0.94, 1.08, 0.94], opacity: [0.55, 0.95, 0.55] }}
-              transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
-              className="absolute inset-5 rounded-full bg-[radial-gradient(circle,#FFF8E1_0%,#F5C15C_48%,transparent_75%)] blur-md"
-            />
-            <motion.div
-              initial={{ scale: 0.72, opacity: 0 }}
+              initial={{ scale: 0.82, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: 'spring', stiffness: 230, damping: 18 }}
-              className="relative w-36 h-36 sm:w-44 sm:h-44 rounded-full bg-white p-2 border-2 border-[#F5C15C] shadow-[0_0_48px_rgba(245,193,92,0.65)] overflow-hidden"
+              transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
+              className="absolute inset-0 rounded-full border border-[#CFA24B]/35 dark:border-[#F5C15C]/25"
+            />
+            {/* Middle Thin Golden Ring */}
+            <motion.div
+              aria-hidden="true"
+              initial={{ scale: 0.86, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ duration: 0.6, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
+              className="absolute inset-4 rounded-full border border-[#C7963A]/50 dark:border-[#F5C15C]/40"
+            />
+            {/* Soft Warm Golden Radial Aura */}
+            <div
+              aria-hidden="true"
+              className="absolute inset-6 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.92)_0%,rgba(235,192,98,0.42)_60%,transparent_80%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.34)_0%,rgba(217,154,46,0.12)_65%,transparent_85%)] blur-md"
+            />
+            {/* Circular Emblem Medallion */}
+            <motion.div
+              initial={{ scale: 0.78, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: 'spring', stiffness: 220, damping: 20 }}
+              className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-full bg-white p-2 border-[2.5px] border-[#DFB65D] shadow-[0_10px_36px_rgba(176,129,42,0.32)] overflow-hidden"
             >
               <img
                 src={DEFAULT_BUSINESS_LOGO}
@@ -1238,24 +1237,28 @@ const RootRouter: React.FC = () => {
               />
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/70 to-transparent animate-slp-sheen"
+                className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/65 to-transparent animate-slp-sheen"
               />
             </motion.div>
           </div>
 
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
+          {/* Crisp Uppercase Tracked Company Name */}
+          <motion.h1
+            initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.16, duration: 0.4 }}
-            className="space-y-1"
+            transition={{ delay: 0.18, duration: 0.42 }}
+            className="mt-5 font-display font-bold text-xs sm:text-sm tracking-[0.2em] uppercase text-[#7C5B23] dark:text-[#F4D58D] max-w-[300px] sm:max-w-[360px] leading-relaxed"
           >
-            <h1 className="font-regal font-bold text-base sm:text-xl tracking-[0.06em] text-balance max-w-sm text-[#FFF4D6]">
-              {translateBusinessName(undefined, language)}
-            </h1>
-          </motion.div>
+            {translateBusinessName(undefined, language)}
+          </motion.h1>
 
-          {/* Iconic Circular Golden Loading Ring (Matching Video Frame 00:00–00:01) */}
-          <div className="w-9 h-9 rounded-full border-[3px] border-[#F5C15C]/25 border-t-[#FACC15] animate-spin shadow-[0_0_16px_rgba(250,204,21,0.45)]" />
+          {/* Minimalist Spinning Golden Arc Ring */}
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ delay: 0.28, duration: 0.35 }}
+            className="mt-5 w-8 h-8 rounded-full border-[2.5px] border-[#D4AF63]/30 border-t-[#9C7024] dark:border-[#F5C15C]/20 dark:border-t-[#F5C15C] animate-spin"
+          />
         </motion.div>
       </div>
     );
@@ -1283,25 +1286,18 @@ const RootRouter: React.FC = () => {
   return (
     <BillingDataProvider>
       <AuthenticatedShell />
-      {/* Golden Portal Burst Unlock Transition (Matching Video Frame 00:07 → 00:08) */}
+      {/* Smooth Warm Ivory Dissolve Into App (Matches Video 00:08 → 00:09) */}
       <AnimatePresence>
         {unlockBurstVisible && (
           <motion.div
-            key="golden-unlock-burst"
+            key="golden-unlock-dissolve"
             aria-hidden="true"
             initial={{ opacity: 1 }}
             animate={{ opacity: 0 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.72, ease: [0.16, 1, 0.3, 1] }}
-            className="pointer-events-none fixed inset-0 z-[80] flex items-center justify-center bg-[#180D04]/75 backdrop-blur-xs overflow-hidden"
-          >
-            <motion.div
-              initial={{ scale: 0.2, opacity: 1 }}
-              animate={{ scale: 2.8, opacity: 0 }}
-              transition={{ duration: 0.68, ease: [0.16, 1, 0.3, 1] }}
-              className="w-40 h-40 rounded-full border-4 border-[#FDE047] shadow-[0_0_70px_rgba(250,204,21,0.95)] bg-[radial-gradient(circle,rgba(255,251,235,0.95)_0%,rgba(245,193,92,0.55)_45%,transparent_75%)]"
-            />
-          </motion.div>
+            transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+            className="pointer-events-none fixed inset-0 z-[80] bg-[#FAF4E5]/85 dark:bg-[#171007]/85"
+          />
         )}
       </AnimatePresence>
     </BillingDataProvider>
