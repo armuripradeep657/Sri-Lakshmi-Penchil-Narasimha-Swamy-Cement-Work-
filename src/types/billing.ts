@@ -392,7 +392,8 @@ export interface NotificationItem {
     | 'cancellation'
     | 'refund'
     | 'approval_request'
-    | 'approval_decision';
+    | 'approval_decision'
+    | 'security_alert';
   relatedRecordType?: string;
   relatedRecordId?: string;
   billNumber?: string;

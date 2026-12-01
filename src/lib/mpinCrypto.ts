@@ -1,4 +1,6 @@
 import { UserAccount, UserRole } from '../types/billing';
+import { decryptJsonE2E, encryptJsonE2E, isE2EEncryptedPayload } from './e2eCrypto';
+import { reportSecurityIncident } from './securityGuard';
 
 export interface SavedMpinProfile {
   uid: string;
@@ -33,7 +35,19 @@ const MPIN_PROFILES_KEY = 'slp_mpin_profiles_v1';
 const MPIN_LOCK_UID_KEY = 'slp_mpin_locked_uid';
 const PASSWORD_PROFILES_KEY = 'slp_password_profiles_v1';
 const OFFLINE_UNLOCKED_UID_KEY = 'slp_offline_unlocked_uid';
+const CACHED_USER_PREFIX = 'slp_cached_user_';
 const MAX_MPIN_ATTEMPTS = 5;
+
+// OWASP 2024+ recommended PBKDF2-HMAC-SHA256 work factor (with backward compatibility for legacy 100k hashes)
+const PBKDF2_ITERATIONS_V2 = 210_000;
+const PBKDF2_ITERATIONS_LEGACY = 100_000;
+const HASH_PREFIX_V2 = `pbkdf2_sha256$${PBKDF2_ITERATIONS_V2}$`;
+
+// In-memory decrypted mirrors backed by AES-256-GCM encrypted localStorage persistence
+let mpinProfilesCache: SavedMpinProfile[] | null = null;
+let passwordProfilesCache: SavedPasswordProfile[] | null = null;
+const cachedUserAccountsMap = new Map<string, UserAccount>();
+let vaultHydrationPromise: Promise<void> | null = null;
 
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -49,7 +63,11 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-async function derivePbkdf2Hex(secret: string, saltHex: string): Promise<string> {
+async function derivePbkdf2Hex(
+  secret: string,
+  saltHex: string,
+  iterations = PBKDF2_ITERATIONS_V2
+): Promise<string> {
   const encoder = new TextEncoder();
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
@@ -67,7 +85,7 @@ async function derivePbkdf2Hex(secret: string, saltHex: string): Promise<string>
     {
       name: 'PBKDF2',
       salt: saltBuffer,
-      iterations: 100000,
+      iterations,
       hash: 'SHA-256',
     },
     keyMaterial,
@@ -83,6 +101,170 @@ function constantTimeEqual(a: string, b: string): boolean {
     diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   }
   return diff === 0;
+}
+
+function parseStoredHash(expectedHash: string): { iterations: number; hexDigest: string } | null {
+  const trimmed = expectedHash.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('pbkdf2_sha256$')) {
+    const parts = trimmed.split('$');
+    if (parts.length === 3) {
+      const iterations = Number(parts[1]);
+      if (Number.isFinite(iterations) && iterations >= 10_000 && iterations <= 1_000_000 && parts[2].length === 64) {
+        return { iterations, hexDigest: parts[2] };
+      }
+    }
+    return null;
+  }
+  // Legacy 100,000-iteration raw 64-char SHA-256 hex digest
+  if (/^[0-9a-f]{64}$/i.test(trimmed)) {
+    return { iterations: PBKDF2_ITERATIONS_LEGACY, hexDigest: trimmed.toLowerCase() };
+  }
+  return null;
+}
+
+function persistEncryptedKeyAsync(storageKey: string, value: unknown): void {
+  if (typeof localStorage === 'undefined') return;
+  void encryptJsonE2E(value, storageKey)
+    .then((ciphertext) => {
+      try {
+        localStorage.setItem(storageKey, ciphertext);
+      } catch {
+        // ignore quota errors
+      }
+    })
+    .catch(() => {
+      // Do not fall back to plaintext storage for sensitive credentials
+    });
+}
+
+/**
+ * Hydrates AES-256-GCM encrypted local credential profiles into memory on startup
+ * and automatically upgrades any legacy plaintext localStorage entries to encrypted ciphertext.
+ */
+export function initEncryptedCredentialVault(): Promise<void> {
+  if (vaultHydrationPromise) return vaultHydrationPromise;
+  vaultHydrationPromise = (async () => {
+    if (typeof localStorage === 'undefined') return;
+
+    // 1. Hydrate MPIN profiles
+    try {
+      const rawMpin = localStorage.getItem(MPIN_PROFILES_KEY);
+      if (rawMpin) {
+        if (isE2EEncryptedPayload(rawMpin)) {
+          const decrypted = await decryptJsonE2E<SavedMpinProfile[]>(rawMpin, MPIN_PROFILES_KEY);
+          if (Array.isArray(decrypted)) {
+            mpinProfilesCache = decrypted.filter(
+              (p): p is SavedMpinProfile =>
+                Boolean(p && typeof p.uid === 'string' && typeof p.mpinHash === 'string' && typeof p.mpinSalt === 'string')
+            );
+          }
+        } else {
+          // Legacy plaintext migration -> encrypt immediately
+          const parsed = JSON.parse(rawMpin);
+          if (Array.isArray(parsed)) {
+            mpinProfilesCache = parsed.filter(
+              (p): p is SavedMpinProfile =>
+                Boolean(p && typeof p.uid === 'string' && typeof p.mpinHash === 'string' && typeof p.mpinSalt === 'string')
+            );
+            persistEncryptedKeyAsync(MPIN_PROFILES_KEY, mpinProfilesCache);
+          }
+        }
+      } else {
+        mpinProfilesCache = [];
+      }
+    } catch {
+      mpinProfilesCache = [];
+      try {
+        localStorage.removeItem(MPIN_PROFILES_KEY);
+      } catch {
+        // ignore
+      }
+      reportSecurityIncident('storage_tampering');
+    }
+
+    // 2. Hydrate Password profiles
+    try {
+      const rawPwd = localStorage.getItem(PASSWORD_PROFILES_KEY);
+      if (rawPwd) {
+        if (isE2EEncryptedPayload(rawPwd)) {
+          const decrypted = await decryptJsonE2E<SavedPasswordProfile[]>(rawPwd, PASSWORD_PROFILES_KEY);
+          if (Array.isArray(decrypted)) {
+            passwordProfilesCache = decrypted.filter(
+              (p): p is SavedPasswordProfile =>
+                Boolean(
+                  p &&
+                    typeof p.uid === 'string' &&
+                    typeof p.username === 'string' &&
+                    typeof p.passwordHash === 'string' &&
+                    typeof p.passwordSalt === 'string'
+                )
+            );
+          }
+        } else {
+          const parsed = JSON.parse(rawPwd);
+          if (Array.isArray(parsed)) {
+            passwordProfilesCache = parsed.filter(
+              (p): p is SavedPasswordProfile =>
+                Boolean(
+                  p &&
+                    typeof p.uid === 'string' &&
+                    typeof p.username === 'string' &&
+                    typeof p.passwordHash === 'string' &&
+                    typeof p.passwordSalt === 'string'
+                )
+            );
+            persistEncryptedKeyAsync(PASSWORD_PROFILES_KEY, passwordProfilesCache);
+          }
+        }
+      } else {
+        passwordProfilesCache = [];
+      }
+    } catch {
+      passwordProfilesCache = [];
+      try {
+        localStorage.removeItem(PASSWORD_PROFILES_KEY);
+      } catch {
+        // ignore
+      }
+      reportSecurityIncident('storage_tampering');
+    }
+
+    // 3. Hydrate cached UserAccounts
+    try {
+      const keysToCheck: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(CACHED_USER_PREFIX)) {
+          keysToCheck.push(k);
+        }
+      }
+      for (const key of keysToCheck) {
+        const uid = key.slice(CACHED_USER_PREFIX.length);
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        try {
+          if (isE2EEncryptedPayload(raw)) {
+            const acct = await decryptJsonE2E<UserAccount>(raw, key);
+            if (acct && acct.uid) cachedUserAccountsMap.set(uid, acct);
+          } else {
+            const parsed = JSON.parse(raw) as UserAccount;
+            if (parsed && parsed.uid) {
+              cachedUserAccountsMap.set(uid, parsed);
+              persistEncryptedKeyAsync(key, parsed);
+            }
+          }
+        } catch {
+          localStorage.removeItem(key);
+          reportSecurityIncident('storage_tampering');
+        }
+      }
+    } catch {
+      // ignore storage enumeration issues
+    }
+  })();
+
+  return vaultHydrationPromise;
 }
 
 export function isValidFourDigitMpin(pin: string): boolean {
@@ -104,7 +286,7 @@ export function isValidSecretPassword(password: string): boolean {
 /**
  * Firebase Auth requires >= 6 characters. For short 4-5 char PIN-style passwords
  * entered by shop owners/staff, wrap deterministically for Firebase Auth while
- * salted PBKDF2-SHA256 still hashes & verifies the exact user-entered password.
+ * salted PBKDF2-HMAC-SHA256 (210,000 iterations) hashes & verifies the exact password.
  */
 export function toFirebaseAuthPassword(password: string): string {
   if (password.length >= 6) return password;
@@ -125,7 +307,8 @@ export async function hashMpin(pin: string, saltHex: string): Promise<string> {
   if (!isValidFourDigitMpin(pin)) {
     throw new Error('MPIN must be exactly 4 numeric digits.');
   }
-  return derivePbkdf2Hex(pin, saltHex);
+  const hex = await derivePbkdf2Hex(pin, saltHex, PBKDF2_ITERATIONS_V2);
+  return `${HASH_PREFIX_V2}${hex}`;
 }
 
 export async function verifyMpinHash(
@@ -134,15 +317,18 @@ export async function verifyMpinHash(
   expectedHash: string
 ): Promise<boolean> {
   if (!isValidFourDigitMpin(pin) || !saltHex || !expectedHash) return false;
-  const computed = await hashMpin(pin, saltHex);
-  return constantTimeEqual(computed, expectedHash);
+  const parsed = parseStoredHash(expectedHash);
+  if (!parsed) return false;
+  const computed = await derivePbkdf2Hex(pin, saltHex, parsed.iterations);
+  return constantTimeEqual(computed, parsed.hexDigest);
 }
 
 export async function hashSecretPassword(password: string, saltHex: string): Promise<string> {
   if (!isValidSecretPassword(password)) {
     throw new Error('Password must be at least 4 characters long.');
   }
-  return derivePbkdf2Hex(password, saltHex);
+  const hex = await derivePbkdf2Hex(password, saltHex, PBKDF2_ITERATIONS_V2);
+  return `${HASH_PREFIX_V2}${hex}`;
 }
 
 export async function verifySecretPassword(
@@ -151,31 +337,34 @@ export async function verifySecretPassword(
   expectedHash: string
 ): Promise<boolean> {
   if (!isValidSecretPassword(password) || !saltHex || !expectedHash) return false;
-  const computed = await derivePbkdf2Hex(password, saltHex);
-  return constantTimeEqual(computed, expectedHash);
+  const parsed = parseStoredHash(expectedHash);
+  if (!parsed) return false;
+  const computed = await derivePbkdf2Hex(password, saltHex, parsed.iterations);
+  return constantTimeEqual(computed, parsed.hexDigest);
 }
 
 export function loadSavedMpinProfiles(): SavedMpinProfile[] {
+  if (mpinProfilesCache !== null) return mpinProfilesCache;
   try {
     const raw = localStorage.getItem(MPIN_PROFILES_KEY);
-    if (!raw) return [];
+    if (!raw || isE2EEncryptedPayload(raw)) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+    const valid = parsed.filter(
       (p): p is SavedMpinProfile =>
         Boolean(p && typeof p.uid === 'string' && typeof p.mpinHash === 'string' && typeof p.mpinSalt === 'string')
     );
+    mpinProfilesCache = valid;
+    persistEncryptedKeyAsync(MPIN_PROFILES_KEY, valid);
+    return valid;
   } catch {
     return [];
   }
 }
 
 function saveMpinProfiles(profiles: SavedMpinProfile[]) {
-  try {
-    localStorage.setItem(MPIN_PROFILES_KEY, JSON.stringify(profiles));
-  } catch {
-    // ignore storage quota errors
-  }
+  mpinProfilesCache = profiles;
+  persistEncryptedKeyAsync(MPIN_PROFILES_KEY, profiles);
 }
 
 export function upsertSavedMpinProfile(
@@ -207,19 +396,22 @@ export function upsertSavedMpinProfile(
 export function recordMpinAttempt(
   uid: string,
   success: boolean
-): { profiles: SavedMpinProfile[]; remainingAttempts: number; locked: boolean } {
+): { profiles: SavedMpinProfile[]; remainingAttempts: number; locked: boolean; failedCount: number } {
   const existing = loadSavedMpinProfiles();
   let remainingAttempts = MAX_MPIN_ATTEMPTS;
   let locked = false;
+  let failedCount = 0;
 
   const next = existing.map((p) => {
     if (p.uid !== uid) return p;
     if (success) {
       remainingAttempts = MAX_MPIN_ATTEMPTS;
       locked = false;
+      failedCount = 0;
       return { ...p, failedAttempts: 0, lockedUntilGoogle: false, updatedAt: Date.now() };
     }
     const attempts = (p.failedAttempts || 0) + 1;
+    failedCount = attempts;
     locked = attempts >= MAX_MPIN_ATTEMPTS;
     remainingAttempts = Math.max(0, MAX_MPIN_ATTEMPTS - attempts);
     return {
@@ -231,7 +423,15 @@ export function recordMpinAttempt(
   });
 
   saveMpinProfiles(next);
-  return { profiles: next, remainingAttempts, locked };
+  if (!success && failedCount >= 3) {
+    reportSecurityIncident(
+      'brute_force_mpin',
+      locked
+        ? 'MPIN locked after 5 consecutive failed unlock attempts.'
+        : `Detected ${failedCount} consecutive failed MPIN unlock attempts.`
+    );
+  }
+  return { profiles: next, remainingAttempts, locked, failedCount };
 }
 
 export function removeSavedMpinProfileByUid(uid: string): SavedMpinProfile[] {
@@ -244,12 +444,13 @@ export function removeSavedMpinProfileByUid(uid: string): SavedMpinProfile[] {
 }
 
 export function loadSavedPasswordProfiles(): SavedPasswordProfile[] {
+  if (passwordProfilesCache !== null) return passwordProfilesCache;
   try {
     const raw = localStorage.getItem(PASSWORD_PROFILES_KEY);
-    if (!raw) return [];
+    if (!raw || isE2EEncryptedPayload(raw)) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
+    const valid = parsed.filter(
       (p): p is SavedPasswordProfile =>
         Boolean(
           p &&
@@ -259,17 +460,17 @@ export function loadSavedPasswordProfiles(): SavedPasswordProfile[] {
             typeof p.passwordSalt === 'string'
         )
     );
+    passwordProfilesCache = valid;
+    persistEncryptedKeyAsync(PASSWORD_PROFILES_KEY, valid);
+    return valid;
   } catch {
     return [];
   }
 }
 
 function savePasswordProfiles(profiles: SavedPasswordProfile[]) {
-  try {
-    localStorage.setItem(PASSWORD_PROFILES_KEY, JSON.stringify(profiles));
-  } catch {
-    // ignore storage quota errors
-  }
+  passwordProfilesCache = profiles;
+  persistEncryptedKeyAsync(PASSWORD_PROFILES_KEY, profiles);
 }
 
 export function upsertSavedPasswordProfile(
@@ -352,25 +553,30 @@ export function setOfflineUnlockedUid(uid: string | null) {
 }
 
 export function getCachedUserAccount(uid: string): UserAccount | null {
+  const mem = cachedUserAccountsMap.get(uid);
+  if (mem) return mem;
   try {
-    const raw = localStorage.getItem(`slp_cached_user_${uid}`);
-    return raw ? (JSON.parse(raw) as UserAccount) : null;
+    const key = `${CACHED_USER_PREFIX}${uid}`;
+    const raw = localStorage.getItem(key);
+    if (!raw || isE2EEncryptedPayload(raw)) return null;
+    const parsed = JSON.parse(raw) as UserAccount;
+    cachedUserAccountsMap.set(uid, parsed);
+    persistEncryptedKeyAsync(key, parsed);
+    return parsed;
   } catch {
     return null;
   }
 }
 
 export function setCachedUserAccount(uid: string, account: UserAccount) {
-  try {
-    localStorage.setItem(`slp_cached_user_${uid}`, JSON.stringify(account));
-  } catch {
-    // Ignore quota errors
-  }
+  cachedUserAccountsMap.set(uid, account);
+  persistEncryptedKeyAsync(`${CACHED_USER_PREFIX}${uid}`, account);
 }
 
 export function removeCachedUserAccount(uid: string) {
+  cachedUserAccountsMap.delete(uid);
   try {
-    localStorage.removeItem(`slp_cached_user_${uid}`);
+    localStorage.removeItem(`${CACHED_USER_PREFIX}${uid}`);
   } catch {
     // ignore
   }

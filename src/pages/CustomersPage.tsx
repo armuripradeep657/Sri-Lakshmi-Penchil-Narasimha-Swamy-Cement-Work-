@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
+import { maskAddress, maskPhone } from '../lib/e2eCrypto';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
 import {
@@ -28,7 +29,7 @@ import { Bill, Customer } from '../types/billing';
 
 export const CustomersPage: React.FC = () => {
   const { customers, bills, billItems, saveCustomer, recordPaymentAtomic } = useBillingData();
-  const { language } = useAuth();
+  const { language, privacyMode } = useAuth();
 
   const [search, setSearch] = useState('');
   const [filterPending, setFilterPending] = useState(false);
@@ -231,12 +232,12 @@ export const CustomersPage: React.FC = () => {
                       </div>
                       {c.address && (
                         <div className="text-[11px] text-[#6D665E] flex items-center gap-1 mt-0.5">
-                          <MapPin className="w-3 h-3" /> {c.address}
+                          <MapPin className="w-3 h-3" /> {privacyMode ? maskAddress(c.address) : c.address}
                         </div>
                       )}
                     </td>
                     <td className="py-3 px-4 font-mono text-[#6D665E] dark:text-slate-300">
-                      {c.mobile || '—'}
+                      {c.mobile ? (privacyMode ? maskPhone(c.mobile) : c.mobile) : '—'}
                     </td>
                     <td className="py-3 px-4 text-right font-mono">{c.billCount || 0}</td>
                     <td className="py-3 px-4 text-right font-mono font-semibold text-[#0A2240] dark:text-white">
@@ -284,12 +285,14 @@ export const CustomersPage: React.FC = () => {
                   <div className="text-xs text-[#6D665E] mt-0.5 space-y-0.5">
                     {selectedCustomer.mobile && (
                       <div className="flex items-center gap-1">
-                        <Phone className="w-3 h-3" /> {selectedCustomer.mobile}
+                        <Phone className="w-3 h-3" />{' '}
+                        {privacyMode ? maskPhone(selectedCustomer.mobile) : selectedCustomer.mobile}
                       </div>
                     )}
                     {selectedCustomer.address && (
                       <div className="flex items-center gap-1">
-                        <MapPin className="w-3 h-3" /> {selectedCustomer.address}
+                        <MapPin className="w-3 h-3" />{' '}
+                        {privacyMode ? maskAddress(selectedCustomer.address) : selectedCustomer.address}
                       </div>
                     )}
                   </div>

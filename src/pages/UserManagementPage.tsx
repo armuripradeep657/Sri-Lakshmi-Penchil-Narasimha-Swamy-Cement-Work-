@@ -21,7 +21,8 @@ import {
 } from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
-import { firebaseProjectId, formatTimestamp } from '../lib/firebase';
+import { formatTimestamp } from '../lib/firebase';
+import { maskEmail, maskPhone } from '../lib/e2eCrypto';
 import { normalizeUsername } from '../lib/mpinCrypto';
 import { formatCurrency } from '../lib/upiAndExport';
 import { ApprovalRequest, UserRole } from '../types/billing';
@@ -39,7 +40,7 @@ export const UserManagementPage: React.FC = () => {
     revokeInvite,
     reviewApprovalRequest,
   } = useBillingData();
-  const { isAdmin, activeUid, language } = useAuth();
+  const { isAdmin, activeUid, language, privacyMode } = useAuth();
   const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
 
   const [createMode, setCreateMode] = useState<'password' | 'google'>('password');
@@ -411,15 +412,13 @@ export const UserManagementPage: React.FC = () => {
           <div className="rounded-lg bg-[#FCE8E6] dark:bg-rose-950/30 border border-[#F5C6C0] dark:border-rose-900/50 px-3 py-2.5 text-xs text-[#C23B2B] dark:text-rose-300 space-y-2">
             <div>{error}</div>
             {showEmailPwdProviderHint && (
-              <a
-                href={`https://console.firebase.google.com/project/${firebaseProjectId}/authentication/providers`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] text-white text-[11px] font-semibold"
-              >
-                {tr(language, 'Enable Email/Password in Firebase Console', 'ఫైర్‌బేస్ కన్సోల్‌లో ఇమెయిల్/పాస్‌వర్డ్ ప్రారంభించండి')}{' '}
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              <div className="text-[11px] opacity-90">
+                {tr(
+                  language,
+                  'Password sign-in must be enabled in your authentication settings before creating username/password accounts.',
+                  'యూజర్‌నేమ్/పాస్‌వర్డ్ ఖాతాలను సృష్టించే ముందు పాస్‌వర్డ్ లాగిన్ సక్రియం చేయాలి.'
+                )}
+              </div>
             )}
           </div>
         )}
@@ -646,10 +645,12 @@ export const UserManagementPage: React.FC = () => {
                             @{u.username}
                           </div>
                         )}
-                        <div className="font-mono text-[11px] text-[#6D665E] truncate">{u.email}</div>
+                        <div className="font-mono text-[11px] text-[#6D665E] truncate">
+                          {privacyMode ? maskEmail(u.email) : u.email}
+                        </div>
                         {u.phoneNumber && (
                           <div className="font-mono text-[11px] text-[#9A4307] flex items-center gap-1 mt-0.5">
-                            <Phone className="w-3 h-3" /> {u.phoneNumber}
+                            <Phone className="w-3 h-3" /> {privacyMode ? maskPhone(u.phoneNumber) : u.phoneNumber}
                           </div>
                         )}
                       </div>

@@ -2,18 +2,16 @@ import { initializeApp, getApps } from 'firebase/app';
 import { Auth, getAuth, GoogleAuthProvider, inMemoryPersistence, initializeAuth } from 'firebase/auth';
 import {
   doc,
-  enableNetwork,
   Firestore,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
   memoryLocalCache,
-  persistentLocalCache,
-  persistentMultipleTabManager,
   setLogLevel,
   waitForPendingWrites,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { maskUid } from './e2eCrypto';
 
 const app = initializeApp(firebaseConfig);
 
@@ -21,55 +19,28 @@ const app = initializeApp(firebaseConfig);
 // real permission & operation failures are surfaced via handleFirestoreError().
 setLogLevel('silent');
 
+// Use memoryLocalCache() with experimentalAutoDetectLongPolling to avoid the
+// Firestore 13.x multi-tab IndexedDB watch-stream assertion bug (ID: ca9 / b815)
+// on mobile browsers and embedded preview iframes.
 function createFirestoreInstance(): Firestore {
   try {
     return initializeFirestore(
       app,
       {
-        localCache: persistentLocalCache({
-          tabManager: persistentMultipleTabManager(),
-        }),
+        localCache: memoryLocalCache(),
         experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          localCache: memoryLocalCache(),
-          experimentalAutoDetectLongPolling: true,
-        },
-        firebaseConfig.firestoreDatabaseId
-      );
-    } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
-    }
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
 }
 
-export const firebaseProjectId = firebaseConfig.projectId;
 export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
-
-if (typeof window !== 'undefined') {
-  const triggerReconnect = () => {
-    if (navigator.onLine) {
-      void enableNetwork(db).catch(() => {});
-    }
-  };
-  window.addEventListener('online', triggerReconnect);
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        triggerReconnect();
-      }
-    });
-  }
-}
 
 export function getStaffProvisionerAuth(): Auth {
   const name = 'StaffProvisioner';
@@ -147,29 +118,42 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isFirestoreInternalAssertionError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    msg.includes('INTERNAL ASSERTION FAILED') ||
+    msg.includes('Unexpected state (ID: ca9)') ||
+    msg.includes('Unexpected state (ID: b815)')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  const rawMessage = error instanceof Error ? error.message : String(error);
+  const safeMessage = isFirestoreInternalAssertionError(error)
+    ? 'Temporary database sync state reset required. Please reload the app.'
+    : rawMessage;
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: safeMessage,
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: maskUid(auth.currentUser?.uid),
+      email: null,
+      emailVerified: auth.currentUser?.emailVerified ?? null,
+      isAnonymous: auth.currentUser?.isAnonymous ?? null,
+      tenantId: null,
       providerInfo:
         auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
-          email: provider.email,
+          email: null,
         })) || [],
     },
     operationType,
-    path,
+    path: path ? path.split('/')[0] : null,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  console.error('Data sync error:', errInfo.operationType, errInfo.error);
   throw new Error(JSON.stringify(errInfo));
 }
 

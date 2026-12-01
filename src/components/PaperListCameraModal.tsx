@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { CartItemInput } from '../context/BillingDataContext';
+import { apiFetch } from '../lib/apiClient';
 import { parseVariants } from '../lib/seedData';
 import { formatCurrency } from '../lib/upiAndExport';
 import { tr, translateProductName, translateVariantLabel } from '../lib/i18n';
@@ -286,7 +287,7 @@ export const PaperListCameraModal: React.FC<PaperListCameraModalProps> = ({
           variantsSummary: p.variantsSummary || '',
         }));
 
-        const resp = await fetch('/api/ai/scan-paper-list', {
+        const resp = await apiFetch('/api/ai/scan-paper-list', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

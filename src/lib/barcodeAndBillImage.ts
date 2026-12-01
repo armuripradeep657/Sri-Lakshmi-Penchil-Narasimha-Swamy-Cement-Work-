@@ -2,7 +2,7 @@ import QRCode from 'qrcode';
 import { Bill, BillItem, Business, Language, Product, UpiSetting } from '../types/billing';
 import { formatTimestamp } from './firebase';
 import { getDefaultProductImage } from './productImages';
-import { resolveBusinessLogoUrl } from './seedData';
+import { resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './seedData';
 import { buildUpiUri, formatCurrency } from './upiAndExport';
 import {
   formatAppDate,
@@ -289,17 +289,22 @@ export async function generateShareableBillImage(params: {
   ctx.fillStyle = '#0A2240';
   ctx.fillRect(0, 0, width, headerH);
 
-  // Logo (Uncropped Rounded Square HD Badge)
-  const logoImg = await loadImageSafe(resolveBusinessLogoUrl(business.logoUrl));
-  if (logoImg) {
-    // Centered Background Watermark in Middle of Bill Paper
+  // Logo (Uncropped HD Badge in Header + Box-Free Transparent Watermark in Paper Center)
+  const [logoImg, wmImg] = await Promise.all([
+    loadImageSafe(resolveBusinessLogoUrl(business.logoUrl)),
+    loadImageSafe(resolveWatermarkLogoUrl(business.logoUrl)),
+  ]);
+  const centerWm = wmImg || logoImg;
+  if (centerWm) {
+    // Centered Background Watermark in Middle of Bill Paper (No Box)
     const bodyMidY = headerH + (totalHeight - headerH) / 2;
-    const wmSize = 300;
+    const wmSize = 320;
     ctx.save();
-    ctx.globalAlpha = 0.11;
-    ctx.drawImage(logoImg, width / 2 - wmSize / 2, bodyMidY - wmSize / 2, wmSize, wmSize);
+    ctx.globalAlpha = 0.12;
+    ctx.drawImage(centerWm, width / 2 - wmSize / 2, bodyMidY - wmSize / 2, wmSize, wmSize);
     ctx.restore();
-
+  }
+  if (logoImg) {
     ctx.save();
     ctx.beginPath();
     ctx.roundRect(30, 38, 76, 76, 14);

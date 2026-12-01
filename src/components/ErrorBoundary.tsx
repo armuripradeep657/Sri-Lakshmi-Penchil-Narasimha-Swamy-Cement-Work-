@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
+import { sanitizePublicError } from '../lib/e2eCrypto';
 
 interface State {
   hasError: boolean;
@@ -16,23 +17,32 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     return { hasError: true, message: error.message || 'An unexpected error occurred.' };
   }
 
-  componentDidCatch(error: Error, info: React.ErrorInfo) {
-    console.error('SLP Billing Boundary caught error:', error, info);
+  componentDidCatch(error: Error) {
+    console.error('Application recovery boundary triggered:', sanitizePublicError(error?.message || 'Unexpected error'));
   }
 
   render() {
     if (this.state.hasError) {
-      const isTe = typeof localStorage !== 'undefined' && localStorage.getItem('slp_lang') === 'te';
-      let readable = this.state.message;
+      let isTe = false;
       try {
-        const parsed = JSON.parse(this.state.message) as { error?: string; operationType?: string; path?: string };
+        isTe = typeof localStorage !== 'undefined' && localStorage.getItem('slp_lang') === 'te';
+      } catch {
+        isTe = false;
+      }
+      let readable = isTe
+        ? 'అనుకోని లోపం సంభవించింది. దయచేసి యాప్‌ను రీలోడ్ చేయండి.'
+        : 'Something went wrong while loading this screen. Please reload the app.';
+      try {
+        const parsed = JSON.parse(this.state.message) as { error?: string };
         if (parsed?.error) {
           readable = isTe
-            ? `డేటాబేస్ చర్య విఫలమైంది: ${parsed.error}`
-            : `Firestore ${parsed.operationType || 'operation'} on "${parsed.path || 'unknown'}" failed: ${parsed.error}`;
+            ? 'డేటా సింక్ తాత్కాలికంగా విఫలమైంది. దయచేసి మళ్లీ ప్రయత్నించండి.'
+            : sanitizePublicError(parsed.error);
         }
       } catch {
-        // plain text error
+        if (this.state.message && this.state.message.length < 180) {
+          readable = sanitizePublicError(this.state.message);
+        }
       }
 
       return (

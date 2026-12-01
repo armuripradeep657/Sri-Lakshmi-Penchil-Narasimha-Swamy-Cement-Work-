@@ -109,17 +109,12 @@ service cloud.firestore {
 
     function isBusinessMember(businessId) {
       return isBootAdmin() || (
-        isAuthorizedSessionUser() &&
-        businessExists(businessId) &&
-        isActiveUser(request.auth.uid) && (
-          request.auth.uid in get(/databases/$(database)/documents/businesses/$(businessId)).data.authorizedUids ||
-          (
-            isVerifiedUser() &&
-            'authorizedEmails' in get(/databases/$(database)/documents/businesses/$(businessId)).data &&
-            request.auth.token.email in get(/databases/$(database)/documents/businesses/$(businessId)).data.authorizedEmails
-          ) ||
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.businessId == businessId
-        )
+        isValidId(businessId) &&
+        isSignedIn() &&
+        (isVerifiedUser() || request.auth.token.firebase.sign_in_provider == 'password') &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.businessId == businessId
       );
     }
 
@@ -529,7 +524,7 @@ service cloud.firestore {
         hasValidAuthorizedEmails(data) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
-        data.type in ['bill', 'payment', 'low_stock', 'customer', 'settings', 'device', 'cancellation', 'refund', 'approval_request', 'approval_decision'] &&
+        data.type in ['bill', 'payment', 'low_stock', 'customer', 'settings', 'device', 'cancellation', 'refund', 'approval_request', 'approval_decision', 'security_alert'] &&
         (!('relatedRecordType' in data) || (data.relatedRecordType is string && data.relatedRecordType.size() <= 60)) &&
         (!('relatedRecordId' in data) || (data.relatedRecordId is string && data.relatedRecordId.size() <= 128)) &&
         (!('billNumber' in data) || (data.billNumber is string && data.billNumber.size() <= 40)) &&
@@ -723,12 +718,12 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          (isAdmin() && isDocAuthorized(existing())) ||
           (
             isBusinessMember(businessId) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['nextBillNumber', 'updatedAt']) &&
             incoming().nextBillNumber >= existing().nextBillNumber
-          )
+          ) ||
+          (isAdmin() && isDocAuthorized(existing()))
         );
       allow delete: if false;
     }
@@ -898,8 +893,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isBusinessAdmin(existing().businessId) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']) ||
+          isBusinessAdmin(existing().businessId)
         );
       allow delete: if isValidId(productId) && isBusinessAdmin(existing().businessId);
     }
@@ -921,8 +916,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isBusinessAdmin(existing().businessId) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'address', 'totalPurchases', 'outstandingBalance', 'billCount', 'lastPurchaseAt', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'address', 'totalPurchases', 'outstandingBalance', 'billCount', 'lastPurchaseAt', 'updatedAt']) ||
+          isBusinessAdmin(existing().businessId)
         );
       allow delete: if isValidId(customerId) && isBusinessAdmin(existing().businessId);
     }
@@ -1024,7 +1019,10 @@ service cloud.firestore {
         isValidPayment(incoming()) &&
         isBusinessMember(incoming().businessId) &&
         incoming().recordedByUid == request.auth.uid &&
-        existsAfter(/databases/$(database)/documents/bills/$(incoming().billId)) &&
+        (
+          exists(/databases/$(database)/documents/bills/$(incoming().billId)) ||
+          existsAfter(/databases/$(database)/documents/bills/$(incoming().billId))
+        ) &&
         incoming().createdAt == request.time;
       allow update: if isValidId(paymentId) &&
         isBusinessAdmin(existing().businessId) &&
@@ -1042,7 +1040,10 @@ service cloud.firestore {
       allow create: if isValidId(invoiceId) &&
         isValidInvoice(incoming()) &&
         isBusinessMember(incoming().businessId) &&
-        existsAfter(/databases/$(database)/documents/bills/$(incoming().billId)) &&
+        (
+          exists(/databases/$(database)/documents/bills/$(incoming().billId)) ||
+          existsAfter(/databases/$(database)/documents/bills/$(incoming().billId))
+        ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(invoiceId) &&

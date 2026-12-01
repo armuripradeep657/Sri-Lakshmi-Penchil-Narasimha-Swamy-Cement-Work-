@@ -421,7 +421,7 @@
         "authorizedUids": { "type": "array" },
         "title": { "type": "string", "maxLength": 160 },
         "message": { "type": "string", "maxLength": 400 },
-        "type": { "type": "string", "enum": ["bill", "payment", "low_stock", "customer", "settings", "device", "cancellation", "refund", "approval_request", "approval_decision"] },
+        "type": { "type": "string", "enum": ["bill", "payment", "low_stock", "customer", "settings", "device", "cancellation", "refund", "approval_request", "approval_decision", "security_alert"] },
         "relatedRecordType": { "type": "string", "maxLength": 60 },
         "relatedRecordId": { "type": "string", "maxLength": 128 },
         "billNumber": { "type": "string", "maxLength": 40 },

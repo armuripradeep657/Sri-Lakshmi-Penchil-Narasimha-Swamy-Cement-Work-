@@ -25,7 +25,7 @@ import {
 } from '../lib/barcodeAndBillImage';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
 import { LegalFooterLinks } from '../components/LegalModals';
-import { DEFAULT_BUSINESS_LOGO, resolveBusinessLogoUrl } from '../lib/seedData';
+import { DEFAULT_BUSINESS_LOGO, DEFAULT_WATERMARK_LOGO } from '../lib/seedData';
 import { Bill, BillItem, Business, Language, PublicInvoice, UpiSetting } from '../types/billing';
 import {
   formatAppDate,
@@ -285,7 +285,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
       phone: invoice.businessPhone,
       address: invoice.businessAddress,
       gstin: invoice.businessGstin,
-      logoUrl: invoice.businessLogoUrl,
+      logoUrl: DEFAULT_BUSINESS_LOGO,
       ownerUid: invoice.ownerUid,
       authorizedUids: [],
     };
@@ -341,7 +341,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
     }
 
     const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
-    const wmLogo = await loadFadedWatermarkDataUrl(resolveBusinessLogoUrl(invoice.businessLogoUrl), false, 0.12);
+    const wmLogo = await loadFadedWatermarkDataUrl(DEFAULT_WATERMARK_LOGO, false, 0.12);
     if (wmLogo) {
       pdf.addImage(wmLogo, 'PNG', 55, 108, 100, 100);
     }
@@ -500,7 +500,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
     }
   };
 
-  const portalLogo = resolveBusinessLogoUrl(invoice?.businessLogoUrl);
+  const portalLogo = DEFAULT_BUSINESS_LOGO;
 
   if (loading) {
     return (
@@ -510,10 +510,10 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
           className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
         >
           <img
-            src={DEFAULT_BUSINESS_LOGO}
+            src={DEFAULT_WATERMARK_LOGO}
             alt=""
             referrerPolicy="no-referrer"
-            className="w-64 h-64 sm:w-80 sm:h-80 rounded-3xl object-contain opacity-[0.095] mix-blend-multiply select-none"
+            className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
           />
         </div>
         <div className="relative z-10 max-w-lg w-full bg-white rounded-2xl border border-[#E5DDD3] p-8 space-y-4 animate-pulse shadow-sm">
@@ -533,10 +533,10 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
           className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
         >
           <img
-            src={DEFAULT_BUSINESS_LOGO}
+            src={DEFAULT_WATERMARK_LOGO}
             alt=""
             referrerPolicy="no-referrer"
-            className="w-64 h-64 sm:w-80 sm:h-80 rounded-3xl object-contain opacity-[0.095] mix-blend-multiply select-none"
+            className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
           />
         </div>
         <div className="relative z-10 max-w-md w-full bg-white rounded-2xl border border-[#E5DDD3] p-6 text-center space-y-3 shadow-sm">
@@ -562,10 +562,10 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
         className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
       >
         <img
-          src={portalLogo}
+          src={DEFAULT_WATERMARK_LOGO}
           alt=""
           referrerPolicy="no-referrer"
-          className="w-64 h-64 sm:w-80 sm:h-80 rounded-3xl object-contain opacity-[0.095] mix-blend-multiply select-none"
+          className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
         />
       </div>
 
@@ -576,7 +576,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
               src={portalLogo}
               alt={displayBizName}
               referrerPolicy="no-referrer"
-              className="w-8 h-8 rounded-xl object-contain bg-white p-0.5 border border-[#DFD7CC] shrink-0"
+              className="w-9 h-9 rounded-full object-contain bg-white p-0.5 border border-[#DFBE7D] shadow-xs shrink-0"
             />
             <span className="text-xs font-bold text-[#0A2240] truncate">
               {displayBizName}
@@ -633,7 +633,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
                   src={portalLogo}
                   alt={displayBizName}
                   referrerPolicy="no-referrer"
-                  className="w-14 h-14 rounded-xl object-contain bg-white p-0.5 shrink-0"
+                  className="w-14 h-14 rounded-full object-contain bg-white p-1 border-2 border-[#E6C068] shadow-[0_0_16px_rgba(230,192,104,0.35)] shrink-0"
                 />
               )}
               <div>
@@ -658,19 +658,17 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
           </div>
 
           <div className="relative p-5 sm:p-6">
-            {portalLogo && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
-              >
-                <img
-                  src={portalLogo}
-                  alt=""
-                  referrerPolicy="no-referrer"
-                  className="w-56 h-56 sm:w-72 sm:h-72 rounded-3xl object-contain opacity-[0.12] mix-blend-multiply select-none"
-                />
-              </div>
-            )}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
+            >
+              <img
+                src={DEFAULT_WATERMARK_LOGO}
+                alt=""
+                referrerPolicy="no-referrer"
+                className="w-64 h-64 sm:w-80 sm:h-80 bg-transparent object-contain opacity-[0.13] mix-blend-multiply select-none"
+              />
+            </div>
             <div className="relative z-10 space-y-5">
             <div className="flex flex-wrap justify-between gap-4 pb-4 border-b border-[#E5DDD3]">
               <div>

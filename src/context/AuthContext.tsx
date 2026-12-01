@@ -50,6 +50,7 @@ import {
   getOfflineUnlockedUid,
   hashMpin,
   hashSecretPassword,
+  initEncryptedCredentialVault,
   isValidSecretPassword,
   isValidFourDigitMpin,
   isValidUsername,
@@ -71,6 +72,13 @@ import {
   verifyMpinHash,
   verifySecretPassword,
 } from '../lib/mpinCrypto';
+import { maskEmail } from '../lib/e2eCrypto';
+import {
+  hasSuspiciousPayload,
+  reportSecurityIncident,
+  resetFailedPasswordLogin,
+  trackFailedPasswordLogin,
+} from '../lib/securityGuard';
 import { BOOT_ADMIN_EMAIL, DEFAULT_BUSINESS_ID, ensureBusinessSeeded } from '../lib/seedData';
 import { DeviceSession, Language, ThemeMode, UserAccount, UserRole } from '../types/billing';
 
@@ -91,6 +99,8 @@ interface AuthContextValue {
   toggleTheme: () => void;
   language: Language;
   toggleLanguage: () => void;
+  privacyMode: boolean;
+  togglePrivacyMode: () => void;
   mpinLocked: boolean;
   savedMpinProfiles: SavedMpinProfile[];
   savedPasswordProfiles: SavedPasswordProfile[];
@@ -122,6 +132,28 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 const DEVICE_PING_TS_KEY = 'slp_dev_ping_ts';
 const DEVICE_PING_INTERVAL_MS = 30 * 60 * 1000;
+const MPIN_SESSION_UNLOCKED_KEY = 'slp_mpin_unlocked_uid';
+
+function getSessionUnlockedUid(): string | null {
+  try {
+    return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(MPIN_SESSION_UNLOCKED_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function setSessionUnlockedUid(uid: string | null): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (uid) {
+      sessionStorage.setItem(MPIN_SESSION_UNLOCKED_KEY, uid);
+    } else {
+      sessionStorage.removeItem(MPIN_SESSION_UNLOCKED_KEY);
+    }
+  } catch {
+    // ignore restricted storage contexts
+  }
+}
 
 function detectDeviceMeta(): {
   deviceId: string;
@@ -129,10 +161,19 @@ function detectDeviceMeta(): {
   browser: string;
   deviceType: 'desktop' | 'mobile' | 'tablet';
 } {
-  let deviceId = localStorage.getItem('slp_device_id');
+  let deviceId: string | null = null;
+  try {
+    deviceId = localStorage.getItem('slp_device_id');
+  } catch {
+    deviceId = null;
+  }
   if (!deviceId || !/^[a-zA-Z0-9_-]{8,128}$/.test(deviceId)) {
     deviceId = generateSafeId('dev');
-    localStorage.setItem('slp_device_id', deviceId);
+    try {
+      localStorage.setItem('slp_device_id', deviceId);
+    } catch {
+      // ignore storage quota/iframe restrictions
+    }
   }
   const ua = navigator.userAgent;
   let browser = 'Modern Browser';
@@ -185,8 +226,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [theme] = useState<ThemeMode>('light');
 
   const [language, setLanguage] = useState<Language>(() => {
-    const saved = localStorage.getItem('slp_lang');
-    return saved === 'te' ? 'te' : 'en';
+    try {
+      const saved = localStorage.getItem('slp_lang');
+      return saved === 'te' ? 'te' : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+  const [privacyMode, setPrivacyMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('slp_privacy_mode');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
   });
   const languageRef = useRef<Language>(language);
   languageRef.current = language;
@@ -196,13 +249,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
-    const root = document.documentElement;
-    root.classList.remove('dark');
-    localStorage.setItem('slp_theme', 'light');
+    let active = true;
+    void initEncryptedCredentialVault().then(() => {
+      if (!active) return;
+      setSavedMpinProfiles(loadSavedMpinProfiles());
+      setSavedPasswordProfiles(loadSavedPasswordProfiles());
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('slp_lang', language);
+    const root = document.documentElement;
+    root.classList.remove('dark');
+    try {
+      localStorage.setItem('slp_theme', 'light');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('slp_privacy_mode', privacyMode ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, [privacyMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('slp_lang', language);
+    } catch {
+      // ignore storage errors
+    }
     document.documentElement.lang = language === 'te' ? 'te' : 'en';
     document.title =
       language === 'te'
@@ -214,6 +295,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const toggleLanguage = useCallback(() => {
     setLanguage((prev) => (prev === 'en' ? 'te' : 'en'));
+  }, []);
+
+  const togglePrivacyMode = useCallback(() => {
+    setPrivacyMode((prev) => !prev);
   }, []);
 
   const formatGoogleAuthError = useCallback(
@@ -303,6 +388,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUnauthorizedDomainHost(null);
         setMpinLockUid(null);
         setMpinLocked(false);
+        setSessionUnlockedUid(cred.user.uid);
         setOfflineUnlockedUid(null);
         setOfflineUnlockedUidState(null);
         const next = recordMpinAttempt(cred.user.uid, true);
@@ -601,8 +687,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!accountData) {
           setAccessDeniedReason(
             pickMsg(
-              `Account "${emailLower}" is not yet authorized for Sri Lakshmi Penchil Narasimha Swamy Cement Work. Ask the business administrator (${BOOT_ADMIN_EMAIL}) to create your Username & Password or invite your email under User Management.`,
-              `ఖాతా "${emailLower}"కు ఇంకా శ్రీ లక్ష్మి పెంచిల్ నరసింహ స్వామి సిమెంట్ వర్క్స్ యాక్సెస్ అనుమతి లేదు. దయచేసి వ్యాపార యజమానిని (${BOOT_ADMIN_EMAIL}) యూజర్‌నేమ్ & పాస్‌వర్డ్ క్రియేట్ చేయమని అడగండి.`
+              `Account "${maskEmail(emailLower)}" is not yet authorized for this business. Ask the business administrator to create your Username & Password or invite your email under User Management.`,
+              `ఖాతా "${maskEmail(emailLower)}"కు ఇంకా యాక్సెస్ అనుమతి లేదు. దయచేసి వ్యాపార యజమానిని యూజర్‌నేమ్ & పాస్‌వర్డ్ క్రియేట్ చేయమని అడగండి.`
             )
           );
           setUserAccount(null);
@@ -624,7 +710,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         setUserAccount(accountData);
         syncSavedCredentialsFromAccount(accountData);
-        setMpinLocked(getMpinLockUid() === user.uid);
+        const hasConfiguredMpin = Boolean(
+          accountData.mpinEnabled && accountData.mpinHash && accountData.mpinSalt
+        );
+        const shouldRequireMpinUnlock =
+          getMpinLockUid() === user.uid ||
+          (hasConfiguredMpin && getSessionUnlockedUid() !== user.uid);
+        setMpinLocked(shouldRequireMpinUnlock);
         setAuthReady(true);
 
         // Live listener on user account so disabling/revoking or profile updates take effect in real time
@@ -793,6 +885,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setOfflineUnlockedUid(null);
         setOfflineUnlockedUidState(null);
         if (cred.user?.uid) {
+          setSessionUnlockedUid(cred.user.uid);
           const next = recordMpinAttempt(cred.user.uid, true);
           setSavedMpinProfiles(next.profiles);
         }
@@ -819,6 +912,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUnauthorizedDomainHost(null);
       setEmailPasswordDisabled(false);
 
+      if (hasSuspiciousPayload(usernameOrEmail) || hasSuspiciousPayload(password)) {
+        reportSecurityIncident(
+          'injection_attempt',
+          'Malicious script or query injection detected in login form.'
+        );
+        throw new Error(
+          pickMsg(
+            'Security Warning: Invalid characters blocked and reported.',
+            'భద్రతా హెచ్చరిక: అనుమానాస్పద అక్షరాలు నిరోధించబడ్డాయి.'
+          )
+        );
+      }
+
       const identifier = normalizeUsername(usernameOrEmail);
       if (!identifier) {
         throw new Error(pickMsg('Enter your username or email.', 'మీ యూజర్‌నేమ్ లేదా ఇమెయిల్ నమోదు చేయండి.'));
@@ -831,6 +937,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!navigator.onLine) {
         const savedProfile = findSavedPasswordProfileByIdentifier(identifier);
         if (!savedProfile) {
+          trackFailedPasswordLogin(identifier);
           throw new Error(
             pickMsg(
               'This username has not been synced to this device yet. Connect to the internet once to sign in, then offline login works automatically.',
@@ -840,8 +947,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         const ok = await verifySecretPassword(password, savedProfile.passwordSalt, savedProfile.passwordHash);
         if (!ok) {
+          trackFailedPasswordLogin(identifier);
           throw new Error(pickMsg('Incorrect username or password.', 'తప్పు యూజర్‌నేమ్ లేదా పాస్‌వర్డ్.'));
         }
+        resetFailedPasswordLogin();
         const cachedAccount = getCachedUserAccount(savedProfile.uid);
         if (!cachedAccount || cachedAccount.status !== 'active') {
           throw new Error(
@@ -856,6 +965,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (firebaseUser?.uid === savedProfile.uid) {
           setMpinLockUid(null);
           setMpinLocked(false);
+          setSessionUnlockedUid(savedProfile.uid);
           setOfflineUnlockedUid(null);
           setOfflineUnlockedUidState(null);
           return;
@@ -863,6 +973,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         setMpinLockUid(null);
         setMpinLocked(false);
+        setSessionUnlockedUid(savedProfile.uid);
         setOfflineUnlockedUid(savedProfile.uid);
         setOfflineUnlockedUidState(savedProfile.uid);
         setUserAccount(cachedAccount);
@@ -918,6 +1029,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (matchesLocal) {
             setMpinLockUid(null);
             setMpinLocked(false);
+            setSessionUnlockedUid(firebaseUser.uid);
             setOfflineUnlockedUid(null);
             setOfflineUnlockedUidState(null);
             return;
@@ -926,11 +1038,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const firebasePwd = toFirebaseAuthPassword(password);
         const cred = await signInWithEmailAndPassword(auth, resolvedAuthEmail, firebasePwd);
+        resetFailedPasswordLogin();
         setMpinLockUid(null);
         setMpinLocked(false);
         setOfflineUnlockedUid(null);
         setOfflineUnlockedUidState(null);
         if (cred.user?.uid) {
+          setSessionUnlockedUid(cred.user.uid);
           const next = recordMpinAttempt(cred.user.uid, true);
           setSavedMpinProfiles(next.profiles);
         }
@@ -942,8 +1056,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (code === 'auth/operation-not-allowed') {
           setEmailPasswordDisabled(true);
           const msg = pickMsg(
-            'Email/Password sign-in needs to be enabled once in Firebase Console → Authentication → Sign-in method → Email/Password.',
-            'ఫైర్‌బేస్ కన్సోల్‌లో ఇమెయిల్/పాస్‌వర్డ్ సైన్-ఇన్ ప్రారంభించాలి.'
+            'Username/Password sign-in is currently not enabled by the administrator.',
+            'యూజర్‌నేమ్/పాస్‌వర్డ్ సైన్-ఇన్ ఇంకా అడ్మినిస్ట్రేటర్ ద్వారా ప్రారంభించబడలేదు.'
           );
           setAuthError(msg);
           throw new Error(msg);
@@ -954,14 +1068,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           code === 'auth/user-not-found' ||
           code === 'auth/invalid-email'
         ) {
+          trackFailedPasswordLogin(identifier);
           const msg = pickMsg('Incorrect username or password.', 'తప్పు యూజర్‌నేమ్ లేదా పాస్‌వర్డ్.');
           setAuthError(msg);
           throw new Error(msg);
         }
         if (code === 'auth/too-many-requests') {
+          reportSecurityIncident(
+            'brute_force_login',
+            'Account login throttled after too many consecutive failed attempts.'
+          );
           const msg = pickMsg(
-            'Too many failed sign-in attempts. Please wait a minute and retry.',
-            'చాలా సార్లు తప్పు ప్రయత్నాలు జరిగాయి. ఒక నిమిషం తర్వాత మళ్లీ ప్రయత్నించండి.'
+            'Security Warning: Too many failed sign-in attempts. Please wait a minute and retry.',
+            'భద్రతా హెచ్చరిక: చాలా సార్లు తప్పు ప్రయత్నాలు జరిగాయి. ఒక నిమిషం తర్వాత మళ్లీ ప్రయత్నించండి.'
           );
           setAuthError(msg);
           throw new Error(msg);
@@ -1200,7 +1319,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
     await sendPasswordResetEmail(auth, targetEmail);
-    return targetEmail;
+    return pickMsg(
+      `Password reset link sent to ${maskEmail(targetEmail)}.`,
+      `${maskEmail(targetEmail)} కు పాస్‌వర్డ్ రీసెట్ లింక్ పంపబడింది.`
+    );
   }, [pickMsg]);
 
   const signInWithMpin = useCallback(
@@ -1275,6 +1397,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Fast local/offline unlock when Firebase session matches OR cached user exists offline
       if (firebaseUser?.uid === uid && userAccount?.status === 'active') {
         setMpinLockUid(null);
+        setSessionUnlockedUid(uid);
         setMpinLocked(false);
         return;
       }
@@ -1282,6 +1405,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cached = getCachedUserAccount(uid);
       if (cached && cached.status === 'active' && !navigator.onLine) {
         setMpinLockUid(null);
+        setSessionUnlockedUid(uid);
         setMpinLocked(false);
         setOfflineUnlockedUid(uid);
         setOfflineUnlockedUidState(uid);
@@ -1317,6 +1441,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const lockWithMpin = useCallback(() => {
     const uid = firebaseUser?.uid || offlineUnlockedUidState;
     if (!uid) return;
+    setSessionUnlockedUid(null);
     setMpinLockUid(uid);
     setMpinLocked(true);
   }, [firebaseUser?.uid, offlineUnlockedUidState]);
@@ -1326,6 +1451,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (uid) {
       removeCachedUserAccount(uid);
     }
+    setSessionUnlockedUid(null);
     setMpinLockUid(null);
     setMpinLocked(false);
     setOfflineUnlockedUid(null);
@@ -1337,6 +1463,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = useCallback(async () => {
     const uid = firebaseUser?.uid || offlineUnlockedUidState;
     if (uid && (userAccount?.mpinEnabled || userAccount?.passwordEnabled || !navigator.onLine)) {
+      setSessionUnlockedUid(null);
       setMpinLockUid(uid);
       setMpinLocked(true);
       return;
@@ -1502,6 +1629,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
       setUserAccount(nextAccount);
       setCachedUserAccount(uid, nextAccount);
+      setSessionUnlockedUid(uid);
+      setMpinLockUid(null);
+      setMpinLocked(false);
       syncSavedCredentialsFromAccount(nextAccount, true);
     },
     [firebaseUser?.uid, offlineUnlockedUidState, userAccount, syncSavedCredentialsFromAccount, pickMsg]
@@ -1560,6 +1690,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         toggleTheme,
         language,
         toggleLanguage,
+        privacyMode,
+        togglePrivacyMode,
         mpinLocked,
         savedMpinProfiles,
         savedPasswordProfiles,

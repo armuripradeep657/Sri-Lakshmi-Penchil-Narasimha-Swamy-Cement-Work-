@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowLeft,
+  ArrowRight,
   CheckCircle2,
   Minus,
   Plus,
@@ -10,13 +11,15 @@ import {
   UserPlus,
   AlertCircle,
   Loader2,
-  ReceiptText,
   HardHat,
   Truck,
   MessageCircle,
   Camera,
   RotateCcw,
   SlidersHorizontal,
+  ShoppingBag,
+  PackagePlus,
+  X,
 } from 'lucide-react';
 import { useBillingData, CartItemInput } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
@@ -34,7 +37,6 @@ import { getDefaultProductImage, resolveProductImage } from '../lib/productImage
 import {
   tr,
   translateCartProductName,
-  translateCategory,
   translateProductName,
   translateUnit,
   translateVariantLabel,
@@ -82,12 +84,11 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   onAddToCart,
   viewCartNonce,
 }) => {
-  const { business, categories, products, customers, createBillAtomic, saveCustomer, billItems, logMessageDispatch, loadingData } =
+  const { business, products, customers, createBillAtomic, saveCustomer, billItems, logMessageDispatch, loadingData } =
     useBillingData();
   const { language, userAccount, activeUid, isAdmin } = useAuth();
 
   const [search, setSearch] = useState('');
-  const [selectedCategory, setSelectedCategory] = useState('All');
   const [mobilePane, setMobilePane] = useState<'products' | 'cart'>('products');
 
   const [localCart, setLocalCart] = useState<CartItemInput[]>([]);
@@ -126,25 +127,35 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   const [savedBill, setSavedBill] = useState<Bill | null>(null);
   const [savedJustNow, setSavedJustNow] = useState(false);
   const [quickCustModal, setQuickCustModal] = useState(false);
+  const [customProdModal, setCustomProdModal] = useState(false);
   const [paperCamOpen, setPaperCamOpen] = useState(false);
   const [paperNotice, setPaperNotice] = useState<string | null>(null);
 
   const [pressedChip, setPressedChip] = useState<{ key: string; productId: string; nonce: number } | null>(null);
-  const [adjustProductId, setAdjustProductId] = useState<string | null>(null);
+  const [variantModalState, setVariantModalState] = useState<{
+    product: Product;
+    openAdjustDirectly?: boolean;
+  } | null>(null);
+  const [billHighlight, setBillHighlight] = useState(false);
   const cartPanelRef = useRef<HTMLDivElement | null>(null);
   const chipTimerRef = useRef<number | null>(null);
   const paperNoticeTimerRef = useRef<number | null>(null);
+  const billHighlightTimerRef = useRef<number | null>(null);
 
-  const categoriesList = useMemo(() => {
-    const set = new Set<string>(['All']);
-    products.forEach((p) => set.add(p.category));
-    return Array.from(set);
-  }, [products]);
+  const handleOpenBillView = () => {
+    setMobilePane('cart');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (billHighlightTimerRef.current) window.clearTimeout(billHighlightTimerRef.current);
+    setBillHighlight(true);
+    billHighlightTimerRef.current = window.setTimeout(() => setBillHighlight(false), 1100);
+    window.setTimeout(() => {
+      cartPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
+  };
 
   const filteredProducts = useMemo(() => {
     const q = search.trim().toLowerCase();
     return products.filter((p) => {
-      if (selectedCategory !== 'All' && p.category !== selectedCategory) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -153,7 +164,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
         (p.barcode && p.barcode.toLowerCase().includes(q))
       );
     });
-  }, [products, search, selectedCategory]);
+  }, [products, search]);
 
   const addToCart = (
     product: Product,
@@ -552,17 +563,18 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   }, [activeModalBill, billItems]);
 
   return (
-    <div className="space-y-4 animate-slp-in pb-24 lg:pb-0">
+    <div className="space-y-4 animate-slp-in pb-28 lg:pb-4">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left: Product Catalog Selector */}
+        {/* Left: Visual Photo-First Product Catalog */}
         <div
-          className={`lg:col-span-7 bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3.5 shadow-sm shadow-[#0A2240]/5 ${
+          className={`lg:col-span-7 space-y-3.5 ${
             mobilePane === 'cart' ? 'hidden lg:block' : 'block'
           }`}
         >
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-[#9A4307] absolute left-3 top-1/2 -translate-y-1/2" />
+          {/* Top Search & Action Controls Card */}
+          <div className="bg-white dark:bg-slate-900 border border-[#E2DBD0] dark:border-slate-800 rounded-2xl p-3.5 sm:p-4 space-y-3 shadow-sm shadow-[#07162B]/5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#0F4C5C] dark:text-cyan-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
@@ -571,113 +583,101 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                   isAdmin
                     ? tr(
                         language,
-                        'Search products in English, తెలుగు, code, or barcode...',
-                        'ఉత్పత్తి పేరు, కోడ్ లేదా బార్‌కోడ్‌తో వెతకండి...'
+                        'Search product by name, Telugu name, code...',
+                        'ఉత్పత్తి పేరు, తెలుగు పేరు లేదా కోడ్‌తో వెతకండి...'
                       )
                     : tr(
                         language,
-                        'Search products in English or తెలుగు...',
-                        'ఉత్పత్తి పేరుతో వెతకండి...'
+                        'Search product by name, Telugu name...',
+                        'ఉత్పత్తి పేరు లేదా తెలుగు పేరుతో వెతకండి...'
                       )
                 }
-                className="w-full pl-9 pr-3 py-2.5 text-sm rounded-xl border border-[#DFD7CC] dark:border-slate-700 bg-[#F6F1EA] dark:bg-slate-950 text-[#0A2240] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0A2240]"
+                className="w-full min-h-[44px] pl-10 pr-9 py-2.5 text-sm rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-950 text-[#0B1F3A] dark:text-slate-100 placeholder:text-[#64748B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
               />
-            </div>
-
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.95 }}
-              onClick={() => setPaperCamOpen(true)}
-              title={tr(
-                language,
-                'Photo paper item list to add all to cart',
-                'కాగితంపై వ్రాసిన వస్తువుల జాబితాను ఫోటో తీసి కార్ట్‌లో సేవ్ చేయండి'
-              )}
-              className="px-3 py-2.5 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs font-bold flex items-center gap-1.5 shrink-0 shadow-sm shadow-[#0A2240]/20"
-            >
-              <Camera className="w-4 h-4" />
-              <span className="hidden sm:inline">
-                {tr(language, 'Paper Photo', 'కాగితం ఫోటో')}
-              </span>
-              <span className="sm:hidden">{tr(language, 'Photo', 'ఫోటో')}</span>
-            </motion.button>
-          </div>
-
-          {paperNotice && (
-            <div className="px-3 py-2 rounded-xl bg-[#E7F6EC] dark:bg-emerald-950/50 border border-[#C5E8D1] dark:border-emerald-900 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
-              <span>{paperNotice}</span>
-            </div>
-          )}
-
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-            {categoriesList.map((cat) => {
-              const active = selectedCategory === cat;
-              const catLabel = translateCategory(cat, categories, language);
-              return (
-                <motion.button
-                  key={cat}
-                  whileTap={{ scale: 0.94 }}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`relative px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-                    active
-                      ? 'text-white'
-                      : 'bg-[#F6F1EA] dark:bg-slate-800 text-[#0A2240] dark:text-slate-300 hover:bg-[#EFE8DF] dark:hover:bg-slate-700'
-                  }`}
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label={tr(language, 'Clear search', 'శోధన క్లియర్ చేయండి')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-[#64748B] hover:text-[#0B1F3A]"
                 >
-                  {active && (
-                    <motion.span
-                      layoutId="billing-cat-pill"
-                      transition={{ type: 'spring', stiffness: 460, damping: 32 }}
-                      className="absolute inset-0 rounded-xl bg-[#0A2240] shadow-sm shadow-[#0A2240]/20"
-                    />
-                  )}
-                  <span className="relative z-10">{catLabel}</span>
-                </motion.button>
-              );
-            })}
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                onClick={() => setCustomProdModal(true)}
+                className="min-h-[42px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#07162B] via-[#0B2840] to-[#0F4C5C] hover:opacity-95 text-white text-xs font-bold inline-flex items-center gap-2 shadow-sm shadow-[#07162B]/20 whitespace-nowrap shrink-0"
+              >
+                <PackagePlus className="w-4 h-4 text-[#5EEAD4]" />
+                <span>{tr(language, 'Custom Product', 'కస్టమ్ ఉత్పత్తి')}</span>
+              </motion.button>
+
+              <motion.button
+                type="button"
+                whileTap={{ scale: 0.96 }}
+                onClick={() => setPaperCamOpen(true)}
+                title={tr(
+                  language,
+                  'Photo paper item list to add all to cart',
+                  'కాగితంపై వ్రాసిన వస్తువుల జాబితాను ఫోటో తీసి కార్ట్‌లో సేవ్ చేయండి'
+                )}
+                className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#EFEAE0] hover:bg-[#E5DDD3] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#0B1F3A] dark:text-slate-100 border border-[#DFD8CE] dark:border-slate-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Camera className="w-4 h-4 text-[#C86D1F]" />
+                <span>{tr(language, 'Paper Photo', 'కాగితం ఫోటో')}</span>
+              </motion.button>
+            </div>
+
+            {paperNotice && (
+              <div className="px-3 py-2 rounded-xl bg-[#E7F6EC] dark:bg-emerald-950/50 border border-[#C5E8D1] dark:border-emerald-900 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
+                <span>{paperNotice}</span>
+              </div>
+            )}
+
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 lg:max-h-[560px] lg:overflow-y-auto pr-0.5">
+          {/* 2-Column Visual Photo-First Product Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-2 xl:grid-cols-3 gap-3 lg:max-h-[600px] lg:overflow-y-auto pr-0.5">
             {loadingData && products.length === 0 ? (
-              Array.from({ length: 4 }).map((_, idx) => (
+              Array.from({ length: 6 }).map((_, idx) => (
                 <div
                   key={`prod-skel-${idx}`}
-                  className="p-3 rounded-2xl border border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950/60 animate-pulse space-y-3"
+                  className="rounded-2xl overflow-hidden border border-[#E2DBD0] dark:border-slate-800 bg-white dark:bg-slate-900 animate-pulse"
                 >
-                  <div className="flex items-start gap-3">
-                    <div className="w-14 h-14 rounded-xl bg-[#E5DDD3]/70 dark:bg-slate-800 shrink-0" />
-                    <div className="flex-1 space-y-2">
-                      <div className="h-3.5 w-3/4 rounded bg-[#E5DDD3]/80 dark:bg-slate-800" />
-                      <div className="h-3 w-1/2 rounded bg-[#E5DDD3]/60 dark:bg-slate-800" />
-                    </div>
+                  <div className="aspect-[4/3] w-full bg-[#EFEAE0] dark:bg-slate-800" />
+                  <div className="p-3 space-y-2">
+                    <div className="h-3.5 w-3/4 rounded bg-[#EFEAE0] dark:bg-slate-800" />
+                    <div className="h-3 w-1/2 rounded bg-[#F5F1EA] dark:bg-slate-800" />
+                    <div className="h-4 w-2/5 rounded bg-[#EFEAE0] dark:bg-slate-800 pt-1" />
                   </div>
-                  <div className="h-9 w-full rounded-xl bg-[#E5DDD3]/70 dark:bg-slate-800" />
                 </div>
               ))
             ) : filteredProducts.length === 0 ? (
-              <div className="sm:col-span-2 py-10 px-4 text-center rounded-2xl border border-dashed border-[#DFD7CC] dark:border-slate-800 bg-[#FAF8F5]/60 dark:bg-slate-950/40 space-y-2.5">
-                <p className="text-xs font-semibold text-[#0A2240] dark:text-slate-200">
+              <div className="col-span-2 xl:col-span-3 py-10 px-4 text-center rounded-2xl border border-dashed border-[#DFD8CE] dark:border-slate-800 bg-white/80 dark:bg-slate-900/50 space-y-2.5">
+                <p className="text-xs font-semibold text-[#0B1F3A] dark:text-slate-200">
                   {products.length === 0
                     ? tr(
                         language,
-                        'No billing items available yet. Ask the owner to add products or refresh your connection.',
-                        'బిల్లింగ్ వస్తువులు ఇంకా లేవు. యజమానిని ఉత్పత్తులు జోడించమని అడగండి లేదా కనెక్షన్ రిఫ్రెష్ చేయండి.'
+                        'No billing items available yet. Ask the owner to add products or use Custom Product.',
+                        'బిల్లింగ్ వస్తువులు ఇంకా లేవు. యజమానిని ఉత్పత్తులు జోడించమని అడగండి లేదా కస్టమ్ ఉత్పత్తి ఉపయోగించండి.'
                       )
                     : tr(
                         language,
-                        'No items match your current search or category filter.',
-                        'మీ శోధన లేదా వర్గానికి సరిపోలే వస్తువులు లేవు.'
+                        'No items match your current search.',
+                        'మీ శోధనకు సరిపోలే వస్తువులు లేవు.'
                       )}
                 </p>
-                {(search.trim() !== '' || selectedCategory !== 'All') && (
+                {search.trim() !== '' && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setSearch('');
-                      setSelectedCategory('All');
-                    }}
-                    className="inline-flex items-center px-3.5 py-1.5 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#13325B] transition"
+                    onClick={() => setSearch('')}
+                    className="inline-flex items-center min-h-[38px] px-4 py-1.5 rounded-xl bg-[#0B1F3A] text-white text-xs font-semibold hover:bg-[#0F4C5C] transition"
                   >
                     {tr(language, 'Show All Items', 'అన్ని వస్తువులు చూపించు')}
                   </button>
@@ -685,253 +685,239 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
               </div>
             ) : (
               filteredProducts.map((product) => {
-              const variants = parseVariants(product.variantsSummary);
-              const thumbSrc = resolveProductImage(product);
-              const isCardPressed = pressedChip?.productId === product.id;
-              const displayName = translateProductName(product, language);
-              const displayUnit = translateUnit(product.unit, language);
+                const variants = parseVariants(product.variantsSummary);
+                const thumbSrc = resolveProductImage(product);
+                const isCardPressed = pressedChip?.productId === product.id;
+                const displayName = translateProductName(product, language);
+                const secondaryName =
+                  language === 'en'
+                    ? product.nameTe || ''
+                    : product.nameTe && product.nameTe !== product.name
+                    ? product.name
+                    : '';
+                const displayUnit = translateUnit(product.unit, language);
+                const isLowStock = product.stock <= (product.lowStockThreshold ?? 10);
+                const inCartTotalQty = cart
+                  .filter((c) => c.productId === product.id)
+                  .reduce((sum, c) => sum + c.quantity, 0);
+                const cardPrice =
+                  variants.length > 0
+                    ? Math.min(...variants.map((v) => v.price))
+                    : product.sellingPrice;
 
-              return (
-                <motion.div
-                  key={product.id}
-                  animate={isCardPressed ? { scale: [1, 1.02, 1] } : { scale: 1 }}
-                  transition={{ duration: 0.25 }}
-                  className={`p-3 rounded-2xl border transition-colors flex flex-col justify-between gap-3 ${
-                    isCardPressed
-                      ? 'border-[#0A2240] bg-[#F6F1EA] dark:bg-blue-950/30 ring-2 ring-[#0A2240]/20'
-                      : 'border-[#E5DDD3] dark:border-slate-800 bg-white dark:bg-slate-950/60 hover:border-[#DFD7CC]'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    <img
-                      src={thumbSrc}
-                      alt={displayName}
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        const fallback = getDefaultProductImage(product.name, product.category);
-                        if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
-                      }}
-                      className="w-14 h-14 rounded-xl object-cover border border-[#E5DDD3] dark:border-slate-700 bg-white shrink-0"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-semibold text-[#0A2240] dark:text-white leading-snug truncate">
-                            {displayName}
-                          </h3>
-                          {language === 'en' && product.nameTe && (
-                            <div className="text-xs text-[#9A4307] dark:text-sky-400 font-medium mt-0.5 truncate">
-                              {product.nameTe}
-                            </div>
-                          )}
-                        </div>
-                        <span className="font-mono text-xs font-bold text-[#9A4307] dark:text-sky-300 shrink-0">
-                          ₹{product.sellingPrice}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[#6D665E] mt-1 flex items-center gap-1.5">
-                        {isAdmin && (
-                          <>
-                            <span className="font-mono">{product.productCode}</span>
-                            <span>·</span>
-                          </>
-                        )}
-                        <span
-                          className={
-                            product.stock <= (product.lowStockThreshold ?? 10) ? 'text-[#C23B2B] font-semibold' : ''
-                          }
-                        >
-                          {tr(language, 'Stock:', 'స్టాక్:')} {product.stock} {displayUnit}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
+                const handleCardTap = () => {
+                  if (variants.length > 0) {
+                    setVariantModalState({ product, openAdjustDirectly: false });
+                  } else {
+                    addToCart(product);
+                  }
+                };
 
-                  {variants.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5">
-                      {variants.map((v) => {
-                        const chipKey = `${product.id}::${v.label}`;
-                        const isPressed = pressedChip?.key === chipKey;
-                        const inCartQty =
-                          cart.find((c) => c.productId === product.id && (c.variantLabel || '') === v.label)
-                            ?.quantity || 0;
-                        const variantText = translateVariantLabel(v.label, language);
-
-                        return (
-                          <motion.button
-                            key={v.label}
-                            type="button"
-                            whileTap={{ scale: 0.86 }}
-                            whileHover={{ scale: 1.03 }}
-                            animate={isPressed ? { scale: [0.9, 1.08, 1] } : { scale: 1 }}
-                            transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
-                            onClick={() => addToCart(product, v.label, v.price)}
-                            className={`relative overflow-visible min-h-[38px] px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors flex items-center gap-1.5 ${
-                              isPressed
-                                ? 'bg-[#0A2240] border-[#0A2240] text-white shadow-md shadow-[#0A2240]/30'
-                                : inCartQty > 0
-                                ? 'bg-[#F6F1EA] dark:bg-blue-950/60 border-[#0A2240] text-[#0A2240] dark:text-sky-300'
-                                : 'bg-[#F6F1EA] dark:bg-slate-900 border-[#DFD7CC] dark:border-slate-700 text-[#0A2240] dark:text-slate-100 hover:border-[#0A2240] hover:bg-[#F6F1EA]'
-                            }`}
-                          >
-                            {isPressed && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute inset-0 rounded-xl border-2 border-[#0A2240] animate-slp-ring"
-                              />
-                            )}
-                            <AnimatePresence>
-                              {isPressed && (
-                                <motion.span
-                                  key={pressedChip?.nonce}
-                                  initial={{ opacity: 0, y: 4, scale: 0.7 }}
-                                  animate={{ opacity: 1, y: -22, scale: 1 }}
-                                  exit={{ opacity: 0, y: -32, scale: 0.85 }}
-                                  transition={{ duration: 0.48, ease: [0.16, 1, 0.3, 1] }}
-                                  className="pointer-events-none absolute -top-1 left-1/2 -translate-x-1/2 px-2 py-0.5 rounded-md bg-[#0A2240] text-white text-[10px] font-bold whitespace-nowrap shadow-md z-10"
-                                >
-                                  {tr(language, '+1 Added', '+1 జోడించబడింది')}
-                                </motion.span>
-                              )}
-                            </AnimatePresence>
-                            <span>{variantText}:</span>
-                            <span className="font-mono font-bold">₹{v.price}</span>
-                            {inCartQty > 0 && (
-                              <motion.span
-                                key={inCartQty}
-                                initial={{ scale: 0.6 }}
-                                animate={{ scale: 1 }}
-                                transition={{ type: 'spring', stiffness: 600, damping: 18 }}
-                                className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono font-bold ${
-                                  isPressed ? 'bg-white text-[#9A4307]' : 'bg-[#0A2240] text-white'
-                                }`}
-                              >
-                                ×{inCartQty}
-                              </motion.span>
-                            )}
-                          </motion.button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    (() => {
-                      const chipKey = `${product.id}::BASE`;
-                      const isPressed = pressedChip?.key === chipKey;
-                      const inCartQty =
-                        cart.find((c) => c.productId === product.id && !c.variantLabel)?.quantity || 0;
-                      return (
-                        <motion.button
-                          type="button"
-                          whileTap={{ scale: 0.94 }}
-                          animate={isPressed ? { scale: [0.95, 1.03, 1] } : { scale: 1 }}
-                          transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-                          onClick={() => addToCart(product)}
-                          className={`relative w-full min-h-[40px] py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors ${
-                            isPressed
-                              ? 'bg-[#0A2240] text-white shadow-md shadow-[#0A2240]/30'
-                              : 'bg-[#0A2240] hover:bg-[#0A2240] text-white'
-                          }`}
-                        >
-                          <span>{tr(language, '+ Add Fixed Price', '+ స్థిర ధరతో చేర్చండి')}</span>
-                          <span className="font-mono font-bold text-sky-200">₹{product.sellingPrice}</span>
-                          {inCartQty > 0 && (
-                            <motion.span
-                              key={inCartQty}
-                              initial={{ scale: 0.6 }}
-                              animate={{ scale: 1 }}
-                              className="px-1.5 py-0.5 rounded-md bg-white text-[#0A2240] font-mono text-[10px] font-bold"
-                            >
-                              ×{inCartQty}
-                            </motion.span>
-                          )}
-                        </motion.button>
-                      );
-                    })()
-                  )}
-
-                  {/* Quick Fixed Price / Reduce & Direct Add Option (Both Staff & Owner) */}
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setAdjustProductId((prev) => (prev === product.id ? null : product.id))
+                return (
+                  <motion.div
+                    key={product.id}
+                    whileTap={{ scale: 0.97 }}
+                    animate={isCardPressed ? { scale: [1, 1.025, 1] } : { scale: 1 }}
+                    transition={{ duration: 0.22 }}
+                    onClick={handleCardTap}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleCardTap();
                       }
-                      className={`w-full py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center justify-between transition ${
-                        adjustProductId === product.id
-                          ? 'bg-[#0A2240] text-white border-[#0A2240]'
-                          : 'bg-white dark:bg-slate-900 border-[#DFD7CC] dark:border-slate-700 text-[#0A2240] dark:text-slate-200 hover:border-[#0A2240]'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <SlidersHorizontal className="w-3 h-3" />
-                        {tr(language, 'Reduce Price / Direct Discount', 'ధర తగ్గించి / నేరుగా డిస్కౌంట్ చేర్చు')}
-                      </span>
-                      <span className="font-mono text-[10px] opacity-80">
-                        {adjustProductId === product.id
-                          ? tr(language, 'Hide', 'దాచు')
-                          : tr(language, 'Fixed ₹' + product.sellingPrice, 'స్థిర ₹' + product.sellingPrice)}
-                      </span>
-                    </button>
-
-                    {adjustProductId === product.id && (
-                      <ProductQuickAdjustBar
-                        product={product}
-                        variants={variants}
-                        language={language}
-                        onDirectAdd={(variantLabel, fixedPrice, unitPrice, quantity, discount) => {
-                          addToCart(product, variantLabel, fixedPrice, {
-                            fixedPrice,
-                            customUnitPrice: unitPrice,
-                            quantity,
-                            discount,
-                          });
-                          setAdjustProductId(null);
+                    }}
+                    className={`group cursor-pointer rounded-2xl overflow-hidden border transition-all flex flex-col bg-white dark:bg-slate-900 select-none ${
+                      isCardPressed
+                        ? 'border-[#0E7490] ring-2 ring-[#22D3EE]/50 shadow-md shadow-[#0F4C5C]/15'
+                        : inCartTotalQty > 0
+                        ? 'border-[#0F4C5C]/65 shadow-sm shadow-[#0F4C5C]/10'
+                        : 'border-[#E2DBD0] dark:border-slate-800 hover:border-[#0F4C5C]/50 shadow-sm shadow-[#07162B]/5'
+                    }`}
+                  >
+                    {/* Full-Bleed Product Photo + Top-Right Stock Overlay */}
+                    <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EFEAE0] dark:bg-slate-800">
+                      <img
+                        src={thumbSrc}
+                        alt={displayName}
+                        referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          const fallback = getDefaultProductImage(product.name, product.category);
+                          if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
                         }}
+                        className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                       />
-                    )}
-                  </div>
-                </motion.div>
-              );
+
+                      {/* Subtle top scrim for crisp badge legibility */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/30 to-transparent"
+                      />
+
+                      {/* Top-Right Stock Tag (matches uploaded reference layout) */}
+                      <span
+                        className={`absolute top-2 right-2 px-2 py-0.5 rounded-lg text-[11px] font-bold backdrop-blur-sm shadow-sm tabular-nums ${
+                          isLowStock
+                            ? 'bg-[#9B1C1C]/90 text-white'
+                            : 'bg-[#07162B]/80 text-white'
+                        }`}
+                      >
+                        {product.stock} {displayUnit}
+                      </span>
+
+                      {/* Top-Left In-Bill Count Indicator */}
+                      {inCartTotalQty > 0 && (
+                        <motion.span
+                          key={inCartTotalQty}
+                          initial={{ scale: 0.7 }}
+                          animate={{ scale: 1 }}
+                          className="absolute top-2 left-2 px-2 py-0.5 rounded-lg bg-gradient-to-r from-[#FBBF24] to-[#F59E0B] text-[#07162B] font-mono text-[11px] font-extrabold shadow-md tabular-nums"
+                        >
+                          ×{inCartTotalQty}
+                        </motion.span>
+                      )}
+
+                      {/* Instant "+1 Added" Pop Overlay */}
+                      <AnimatePresence>
+                        {isCardPressed && (
+                          <motion.span
+                            key={pressedChip?.nonce}
+                            initial={{ opacity: 0, y: 8, scale: 0.75 }}
+                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                            exit={{ opacity: 0, y: -12, scale: 0.9 }}
+                            transition={{ duration: 0.35 }}
+                            className="pointer-events-none absolute bottom-2 left-2 px-2.5 py-1 rounded-lg bg-[#0F4C5C] text-[#5EEAD4] text-[11px] font-bold shadow-lg"
+                          >
+                            {tr(language, '+1 Added', '+1 జోడించబడింది')}
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
+
+                      {/* Bottom-Right Quick Fixed Price / Reduce Adjust Trigger */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setVariantModalState({ product, openAdjustDirectly: true });
+                        }}
+                        title={tr(language, 'Fixed Price & Reduce', 'స్థిర ధర & తగ్గింపు')}
+                        aria-label={tr(language, `Adjust price for ${displayName}`, `${displayName} ధర మార్చండి`)}
+                        className="absolute bottom-2 right-2 w-8 h-8 rounded-xl bg-white/92 hover:bg-white text-[#0B1F3A] border border-[#E2DBD0] shadow-md flex items-center justify-center transition active:scale-90"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5 text-[#0F4C5C]" />
+                      </button>
+                    </div>
+
+                    {/* Clean Card Info Body */}
+                    <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white leading-snug truncate">
+                          {displayName}
+                        </h3>
+                        {secondaryName && (
+                          <div className="text-xs text-[#64748B] dark:text-slate-400 font-medium mt-0.5 truncate">
+                            {secondaryName}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-baseline justify-between gap-1.5 pt-0.5">
+                        <span className="font-mono text-base font-extrabold text-[#0B1F3A] dark:text-white tabular-nums">
+                          ₹{cardPrice}
+                        </span>
+                        <span className="text-[11px] font-mono text-[#64748B] dark:text-slate-400 truncate">
+                          {variants.length > 0
+                            ? tr(language, `${variants.length} sizes`, `${variants.length} సైజులు`)
+                            : isAdmin
+                            ? product.productCode
+                            : displayUnit}
+                        </span>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
               })
             )}
           </div>
 
-          <div className="hidden lg:flex items-center justify-between pt-3 border-t border-[#E5DDD3]">
-            <div className="text-xs text-[#0A2240] font-medium">
-              <span className="font-bold">{totalUnitsInCart}</span>{' '}
-              {tr(language, 'items selected', 'వస్తువులు ఎంచుకోబడ్డాయి')} ·{' '}
-              <span className="font-mono font-bold text-[#9A4307]">{formatCurrency(totals.grandTotal)}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => cartPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-bold shadow-sm hover:opacity-95 transition"
-            >
-              <ReceiptText className="w-3.5 h-3.5" />
-              <span>{tr(language, 'View Bill →', 'బిల్ చూడండి →')}</span>
-            </button>
-          </div>
+          {/* Desktop Floating View Bill Notification Bar (when items in cart) */}
+          <AnimatePresence>
+            {cart.length > 0 && (
+              <motion.div
+                key="desktop-view-bill-bar"
+                initial={{ opacity: 0, y: 16, scale: 0.97 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 12, scale: 0.97 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                className="hidden lg:block sticky bottom-3 z-20"
+              >
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={handleOpenBillView}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleOpenBillView();
+                    }
+                  }}
+                  className="w-full cursor-pointer rounded-[22px] bg-gradient-to-r from-[#07162B] via-[#0B2542] to-[#0F4C5C] text-white p-2.5 pl-3.5 shadow-2xl shadow-[#07162B]/35 border border-[#2DD4BF]/35 flex items-center justify-between gap-3 hover:brightness-105 transition"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="relative w-12 h-12 rounded-2xl bg-[#0E4A5C]/90 border border-[#2DD4BF]/40 flex items-center justify-center shrink-0">
+                      <ShoppingBag className="w-5 h-5 text-[#5EEAD4]" />
+                      <motion.span
+                        key={totalUnitsInCart}
+                        initial={{ scale: 0.65 }}
+                        animate={{ scale: 1 }}
+                        transition={{ type: 'spring', stiffness: 520, damping: 20 }}
+                        className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-[#07162B] font-mono text-[11px] font-extrabold flex items-center justify-center shadow"
+                      >
+                        {cart.length}
+                      </motion.span>
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#7DD3FC] truncate">
+                        {cart.length} {tr(language, 'items in bill', 'వస్తువులు బిల్‌లో')} · {totalUnitsInCart}{' '}
+                        {tr(language, 'pcs', 'పీసులు')}
+                      </div>
+                      <div className="text-xl font-extrabold font-mono tabular-nums text-white leading-tight">
+                        <AnimatedNumber value={totals.grandTotal} format={(n) => formatCurrency(n)} />
+                      </div>
+                    </div>
+                  </div>
+                  <span className="min-h-[44px] px-5 rounded-2xl bg-gradient-to-r from-[#2DD4BF] via-[#22D3EE] to-[#60A5FA] text-[#07162B] font-extrabold text-sm inline-flex items-center gap-1.5 shadow-lg shadow-[#22D3EE]/30 whitespace-nowrap shrink-0">
+                    <span>{tr(language, 'View Bill', 'బిల్ చూడండి')}</span>
+                    <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+                  </span>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
 
         {/* Right: Customer, Cart & Payment */}
         <div
           ref={cartPanelRef}
-          className={`lg:col-span-5 bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4 shadow-sm shadow-[#0A2240]/5 ${
-            mobilePane === 'products' ? 'hidden lg:block' : 'block'
-          }`}
+          className={`lg:col-span-5 bg-white dark:bg-slate-900 border rounded-2xl p-4 sm:p-5 space-y-4 shadow-sm shadow-[#07162B]/6 transition-all ${
+            billHighlight
+              ? 'border-[#0E7490] ring-2 ring-[#22D3EE]/50'
+              : 'border-[#E2DBD0] dark:border-slate-800'
+          } ${mobilePane === 'products' ? 'hidden lg:block' : 'block'}`}
         >
           {/* Back to Product Selection (Mobile) */}
-          <div className="lg:hidden flex items-center justify-between pb-3 border-b border-[#E5DDD3]">
+          <div className="lg:hidden flex items-center justify-between pb-3 border-b border-[#E2DBD0]">
             <button
               type="button"
               onClick={() => setMobilePane('products')}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F6F1EA] text-[#0A2240] text-xs font-bold hover:bg-[#EFE8DF] transition"
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#EFEAE0] text-[#0B1F3A] text-xs font-bold hover:bg-[#E5DDD3] transition"
             >
-              <ArrowLeft className="w-3.5 h-3.5 text-[#9A4307]" />
+              <ArrowLeft className="w-3.5 h-3.5 text-[#C86D1F]" />
               {tr(language, 'Select Products', 'ఉత్పత్తులు ఎంచుకోండి')}
             </button>
-            <span className="text-xs font-mono font-bold text-[#9A4307]">
-              {totalUnitsInCart} {tr(language, 'items', 'వస్తువులు')} · {formatCurrency(totals.grandTotal)}
+            <span className="text-xs font-mono font-bold text-[#0F4C5C]">
+              {totalUnitsInCart} {tr(language, 'pcs', 'పీసులు')} · {formatCurrency(totals.grandTotal)}
             </span>
           </div>
 
@@ -1102,8 +1088,17 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                         </button>
                       </div>
 
-                      {/* Fixed Price Reduction & Direct Bill Price Controls */}
+                      {/* 1st Fixed Price, 2nd Reduce & Direct Bill Rate Controls */}
                       <div className="grid grid-cols-3 gap-2 text-[11px]">
+                        <div>
+                          <label className="block text-[10px] font-medium text-[#6D665E] dark:text-slate-400 mb-0.5">
+                            {tr(language, 'Fixed Price (₹)', 'స్థిర ధర (₹)')}
+                          </label>
+                          <div className="w-full px-2 py-1 font-mono text-xs font-semibold rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#F3EDE5]/70 dark:bg-slate-900/70 text-[#0A2240] dark:text-slate-200 tabular-nums">
+                            ₹{fixedPrice.toFixed(2)}
+                          </div>
+                        </div>
+
                         <div>
                           <label className="block text-[10px] font-medium text-[#6D665E] dark:text-slate-400 mb-0.5">
                             {tr(language, 'Reduce (₹/pc)', 'తగ్గింపు (₹/పీస్)')}
@@ -1122,6 +1117,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                               updateCartItem(idx, {
                                 fixedPrice,
                                 unitPrice: nextRate,
+                                discount: 0,
                               });
                             }}
                             className="w-full px-2 py-1 font-mono text-xs font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#15803D] dark:text-emerald-400 focus:outline-none focus:ring-1 focus:ring-[#0A2240]"
@@ -1142,28 +1138,10 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                               updateCartItem(idx, {
                                 fixedPrice,
                                 unitPrice: Math.max(0, Number(e.target.value) || 0),
+                                discount: 0,
                               })
                             }
                             className="w-full px-2 py-1 font-mono text-xs font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0A2240] dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-[#0A2240]"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-medium text-[#6D665E] dark:text-slate-400 mb-0.5">
-                            {tr(language, 'Direct Disc (₹)', 'నేరుగా డిస్కౌంట్ (₹)')}
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            value={item.discount === 0 ? '' : item.discount}
-                            placeholder="0"
-                            onChange={(e) =>
-                              updateCartItem(idx, {
-                                discount: Math.max(0, Number(e.target.value) || 0),
-                              })
-                            }
-                            className="w-full px-2 py-1 font-mono text-xs font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#9A4307] dark:text-amber-400 focus:outline-none focus:ring-1 focus:ring-[#0A2240]"
                           />
                         </div>
                       </div>
@@ -1195,32 +1173,9 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                           </button>
                         </div>
 
-                        <div className="flex items-center gap-2 text-xs">
-                          {reducePerPc > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const discFromFixed = Math.round(reducePerPc * item.quantity * 100) / 100;
-                                updateCartItem(idx, {
-                                  fixedPrice,
-                                  unitPrice: fixedPrice,
-                                  discount: Math.round(((item.discount || 0) + discFromFixed) * 100) / 100,
-                                });
-                              }}
-                              title={tr(
-                                language,
-                                'Keep Fixed Rate & apply reduction as direct Discount on bill',
-                                'స్థిర ధర ఉంచి తగ్గింపును నేరుగా బిల్ డిస్కౌంట్‌గా చూపించండి'
-                              )}
-                              className="px-2 py-1 rounded-lg border border-[#C5E8D1] dark:border-emerald-800 bg-[#E7F6EC] dark:bg-emerald-950/40 text-[#15803D] dark:text-emerald-300 text-[10px] font-semibold hover:opacity-90 transition"
-                            >
-                              {tr(language, 'As Disc', 'డిస్కౌంట్‌గా')}
-                            </button>
-                          )}
-                          <span className="font-mono font-bold tabular-nums text-[#0A2240] dark:text-white text-right">
-                            ₹{lineNet.toFixed(2)}
-                          </span>
-                        </div>
+                        <span className="font-mono font-bold tabular-nums text-xs text-[#0A2240] dark:text-white text-right">
+                          ₹{lineNet.toFixed(2)}
+                        </span>
                       </div>
                     </motion.div>
                   );
@@ -1527,49 +1482,88 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
         </div>
       </div>
 
-      {/* Always-Visible Bottom View Bill Bar when selecting products */}
-      {mobilePane === 'products' && (
-        <motion.div
-          key={`cart-bar-${totalUnitsInCart}`}
-          initial={{ y: 10, opacity: 0.94 }}
-          animate={{ y: 0, opacity: 1 }}
-          transition={{ duration: 0.2 }}
-          className="lg:hidden fixed bottom-[72px] inset-x-3 z-20"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              setMobilePane('cart');
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }}
-            className="w-full flex items-center justify-between px-4 py-3 rounded-2xl bg-[#0A2240] text-white shadow-xl shadow-[#0A2240]/25 border border-white/20 active:scale-[0.98] transition"
+      {/* Vibrant Floating Bottom "View Bill" Cart Notification Bar (Mobile) */}
+      <AnimatePresence>
+        {mobilePane === 'products' && cart.length > 0 && (
+          <motion.div
+            key="mobile-view-bill-bar"
+            initial={{ y: 36, opacity: 0, scale: 0.95 }}
+            animate={{ y: 0, opacity: 1, scale: 1 }}
+            exit={{ y: 36, opacity: 0, scale: 0.95 }}
+            transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+            className="lg:hidden fixed bottom-[70px] inset-x-3 z-30"
           >
-            <div className="flex items-center gap-2.5 text-left">
-              <motion.span
-                key={totalUnitsInCart}
-                initial={{ scale: 0.75 }}
-                animate={{ scale: 1 }}
-                transition={{ duration: 0.2 }}
-                className="px-2.5 py-0.5 rounded-lg bg-white text-[#0A2240] font-mono font-bold text-xs flex items-center gap-1"
-              >
-                <ReceiptText className="w-3.5 h-3.5 text-[#9A4307]" />
-                {totalUnitsInCart}
-              </motion.span>
-              <div>
-                <div className="text-xs font-bold">
-                  {cart.length > 0
-                    ? tr(language, `${cart.length} Products Selected`, `${cart.length} ఉత్పత్తులు ఎంచుకోబడ్డాయి`)
-                    : tr(language, 'Select Items for Bill', 'బిల్ కోసం వస్తువులను ఎంచుకోండి')}
+            <button
+              type="button"
+              onClick={handleOpenBillView}
+              className="w-full rounded-[22px] bg-gradient-to-r from-[#07162B] via-[#0B2542] to-[#0F4C5C] text-white p-2.5 pl-3.5 shadow-2xl shadow-[#07162B]/45 border border-[#2DD4BF]/40 flex items-center justify-between gap-3 active:scale-[0.98] transition"
+            >
+              <div className="flex items-center gap-3 min-w-0 text-left">
+                <div className="relative w-11 h-11 rounded-2xl bg-[#0E4A5C]/90 border border-[#2DD4BF]/40 flex items-center justify-center shrink-0">
+                  <ShoppingBag className="w-5 h-5 text-[#5EEAD4]" />
+                  <motion.span
+                    key={totalUnitsInCart}
+                    initial={{ scale: 0.65 }}
+                    animate={{ scale: 1 }}
+                    transition={{ type: 'spring', stiffness: 520, damping: 20 }}
+                    className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-[#07162B] font-mono text-[11px] font-extrabold flex items-center justify-center shadow-md"
+                  >
+                    {cart.length}
+                  </motion.span>
                 </div>
-                <div className="text-[10px] text-[#E5DDD3]">{formatCurrency(totals.grandTotal)}</div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-[#7DD3FC] truncate">
+                    {cart.length} {tr(language, 'items in bill', 'వస్తువులు బిల్‌లో')} · {totalUnitsInCart}{' '}
+                    {tr(language, 'pcs', 'పీసులు')}
+                  </div>
+                  <div className="text-xl font-extrabold font-mono tabular-nums text-white leading-tight">
+                    <AnimatedNumber value={totals.grandTotal} format={(n) => formatCurrency(n)} />
+                  </div>
+                </div>
               </div>
-            </div>
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white text-[#0A2240] text-xs font-bold shadow-sm">
-              <span>{tr(language, 'View Bill', 'బిల్ చూడండి')}</span>
-              <span>→</span>
-            </div>
-          </button>
-        </motion.div>
+              <span className="min-h-[44px] px-4 rounded-2xl bg-gradient-to-r from-[#2DD4BF] via-[#22D3EE] to-[#60A5FA] text-[#07162B] font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-lg shadow-[#22D3EE]/30 whitespace-nowrap shrink-0">
+                <span>{tr(language, 'View Bill', 'బిల్ చూడండి')}</span>
+                <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+              </span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Select Size / Variant & Quick Fixed-Price Reduce Modal */}
+      {variantModalState && (
+        <ProductVariantSelectModal
+          product={variantModalState.product}
+          openAdjustDirectly={Boolean(variantModalState.openAdjustDirectly)}
+          cart={cart}
+          language={language}
+          onClose={() => setVariantModalState(null)}
+          onQuickAddVariant={(variantLabel, variantPrice) => {
+            addToCart(variantModalState.product, variantLabel, variantPrice);
+            setVariantModalState(null);
+          }}
+          onDirectAdd={(variantLabel, fixedPrice, unitPrice, quantity) => {
+            addToCart(variantModalState.product, variantLabel, fixedPrice, {
+              fixedPrice,
+              customUnitPrice: unitPrice,
+              quantity,
+              discount: 0,
+            });
+            setVariantModalState(null);
+          }}
+        />
+      )}
+
+      {/* Custom Product Quick-Add Modal */}
+      {customProdModal && (
+        <CustomProductModal
+          language={language}
+          onClose={() => setCustomProdModal(false)}
+          onAdd={(item) => {
+            setCart((prev) => [...prev, item]);
+            setCustomProdModal(false);
+          }}
+        />
       )}
 
       {quickCustModal && (
@@ -1688,6 +1682,284 @@ const QuickCustomerModal: React.FC<{
   );
 };
 
+const ProductVariantSelectModal: React.FC<{
+  product: Product;
+  openAdjustDirectly: boolean;
+  cart: CartItemInput[];
+  language: 'en' | 'te';
+  onClose: () => void;
+  onQuickAddVariant: (variantLabel: string | undefined, variantPrice: number) => void;
+  onDirectAdd: (
+    variantLabel: string | undefined,
+    fixedPrice: number,
+    unitPrice: number,
+    quantity: number
+  ) => void;
+}> = ({ product, openAdjustDirectly, cart, language, onClose, onQuickAddVariant, onDirectAdd }) => {
+  const variants = useMemo(() => parseVariants(product.variantsSummary), [product.variantsSummary]);
+  const [showAdjust, setShowAdjust] = useState(openAdjustDirectly || variants.length === 0);
+  const displayName = translateProductName(product, language);
+
+  return (
+    <ModalPortal>
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#07162B]/55 backdrop-blur-xs p-4 overflow-y-auto"
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.94, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-[#E2DBD0] dark:border-slate-800 p-5 sm:p-6 shadow-2xl space-y-4 max-h-[90dvh] overflow-y-auto"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="font-display font-bold text-lg text-[#0B1F3A] dark:text-white leading-tight">
+                {variants.length > 0 && !showAdjust
+                  ? tr(language, 'Select Size / Variant', 'సైజు / రకం ఎంచుకోండి')
+                  : tr(language, 'Fixed Price & Reduce', 'స్థిర ధర & తగ్గింపు')}
+              </h3>
+              <p className="mt-1 text-sm font-medium text-[#526071] dark:text-slate-400 truncate">
+                {displayName}
+                {language === 'en' && product.nameTe ? ` · ${product.nameTe}` : ''}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={tr(language, 'Close', 'మూసివేయండి')}
+              className="min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center text-[#526071] hover:bg-[#EFEAE0] hover:text-[#0B1F3A] transition shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {variants.length > 0 && !showAdjust && (
+            <div className="space-y-2.5">
+              {variants.map((v) => {
+                const inCartQty =
+                  cart.find((c) => c.productId === product.id && (c.variantLabel || '') === v.label)
+                    ?.quantity || 0;
+                const variantText = translateVariantLabel(v.label, language);
+                return (
+                  <motion.button
+                    key={v.label}
+                    type="button"
+                    whileTap={{ scale: 0.97 }}
+                    onClick={() => onQuickAddVariant(v.label, v.price)}
+                    className={`w-full min-h-[54px] px-4 py-3 rounded-2xl border-2 flex items-center justify-between gap-3 text-left transition ${
+                      inCartQty > 0
+                        ? 'border-[#0F4C5C] bg-[#F0F9FA] dark:bg-cyan-950/30'
+                        : 'border-[#E2DBD0] dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-[#0F4C5C] hover:bg-[#F8F7F4]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-semibold text-base text-[#0B1F3A] dark:text-white truncate">
+                        {variantText}
+                      </span>
+                      {inCartQty > 0 && (
+                        <span className="text-xs font-mono font-bold text-[#C86D1F]">
+                          ×{inCartQty}
+                        </span>
+                      )}
+                    </div>
+                    <span className="font-mono text-base font-extrabold text-[#0E7490] dark:text-cyan-300 tabular-nums shrink-0">
+                      ₹{v.price}
+                    </span>
+                  </motion.button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => setShowAdjust(true)}
+                className="w-full min-h-[42px] mt-1 px-3 py-2 rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-800 hover:bg-[#EFEAE0] text-[#0B1F3A] dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-[#C86D1F]" />
+                <span>{tr(language, 'Reduce Price / Custom Qty', 'ధర తగ్గింపు / పరిమాణం మార్చు')}</span>
+              </button>
+            </div>
+          )}
+
+          {showAdjust && (
+            <div className="space-y-3">
+              <ProductQuickAdjustBar
+                product={product}
+                variants={variants}
+                language={language}
+                onDirectAdd={onDirectAdd}
+              />
+              {variants.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAdjust(false)}
+                  className="w-full min-h-[38px] text-xs font-semibold text-[#0F4C5C] hover:underline"
+                >
+                  {tr(language, '← Back to Size / Variant List', '← సైజు జాబితాకు తిరిగి వెళ్ళండి')}
+                </button>
+              )}
+            </div>
+          )}
+        </motion.div>
+      </div>
+    </ModalPortal>
+  );
+};
+
+const CustomProductModal: React.FC<{
+  language: 'en' | 'te';
+  onClose: () => void;
+  onAdd: (item: CartItemInput) => void;
+}> = ({ language, onClose, onAdd }) => {
+  const [name, setName] = useState('');
+  const [fixedPrice, setFixedPrice] = useState('');
+  const [reducePerPc, setReducePerPc] = useState('');
+  const [qty, setQty] = useState('1');
+
+  const fixedNum = Math.max(0, Number(fixedPrice) || 0);
+  const reduceNum = Math.max(0, Number(reducePerPc) || 0);
+  const billPrice = Math.max(0, Math.round((fixedNum - reduceNum) * 100) / 100);
+  const qtyNum = Math.max(1, Number(qty) || 1);
+  const total = Math.round(billPrice * qtyNum * 100) / 100;
+
+  const submit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || fixedNum <= 0) return;
+    onAdd({
+      productId: `custom_${Date.now()}`,
+      productCode: 'CUSTOM',
+      productName: name.trim(),
+      quantity: qtyNum,
+      fixedPrice: fixedNum,
+      unitPrice: billPrice,
+      discount: 0,
+      taxRate: 0,
+    });
+  };
+
+  return (
+    <ModalPortal>
+      <div
+        onClick={onClose}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-[#07162B]/55 backdrop-blur-xs p-4 overflow-y-auto"
+      >
+        <motion.form
+          initial={{ opacity: 0, scale: 0.94, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          transition={{ duration: 0.22 }}
+          onClick={(e) => e.stopPropagation()}
+          onSubmit={submit}
+          className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-[#E2DBD0] dark:border-slate-800 p-5 sm:p-6 shadow-2xl space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-display font-bold text-lg text-[#0B1F3A] dark:text-white">
+              {tr(language, 'Add Custom Product', 'కస్టమ్ ఉత్పత్తిని చేర్చండి')}
+            </h3>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={tr(language, 'Close', 'మూసివేయండి')}
+              className="min-w-[36px] min-h-[36px] rounded-xl flex items-center justify-center text-[#526071] hover:bg-[#EFEAE0]"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            <div>
+              <label className="block font-semibold text-[#0B1F3A] dark:text-slate-200 mb-1">
+                {tr(language, 'Item Name *', 'వస్తువు పేరు *')}
+              </label>
+              <input
+                type="text"
+                required
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder={tr(language, 'e.g. Custom Cement Ring', 'ఉదా. కస్టమ్ సిమెంట్ రింగ్')}
+                className="w-full min-h-[44px] px-3.5 py-2 text-sm rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-semibold text-[#0B1F3A] dark:text-slate-200 mb-1">
+                  {tr(language, 'Fixed Price (₹) *', 'స్థిర ధర (₹) *')}
+                </label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  step="0.01"
+                  value={fixedPrice}
+                  onChange={(e) => setFixedPrice(e.target.value)}
+                  placeholder="0"
+                  className="w-full min-h-[44px] px-3 py-2 text-sm font-mono font-bold rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-[#0B1F3A] dark:text-slate-200 mb-1">
+                  {tr(language, 'Reduce (₹/pc)', 'తగ్గింపు (₹/పీస్)')}
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={reducePerPc}
+                  onChange={(e) => setReducePerPc(e.target.value)}
+                  placeholder="0"
+                  className="w-full min-h-[44px] px-3 py-2 text-sm font-mono font-bold rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-950 text-[#15803D] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="block font-semibold text-[#0B1F3A] dark:text-slate-200 mb-1">
+                  {tr(language, 'Bill Price (₹)', 'బిల్ ధర (₹)')}
+                </label>
+                <div className="w-full min-h-[44px] px-3 py-2.5 text-sm font-mono font-bold rounded-xl border border-[#E2DBD0] bg-[#EFEAE0]/70 text-[#0B1F3A] tabular-nums">
+                  ₹{billPrice.toFixed(2)}
+                </div>
+              </div>
+              <div>
+                <label className="block font-semibold text-[#0B1F3A] dark:text-slate-200 mb-1">
+                  {tr(language, 'Quantity', 'పరిమాణం')}
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={qty}
+                  onChange={(e) => setQty(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 text-sm font-mono font-bold rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-950 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] px-4 py-2 text-xs font-semibold rounded-xl border border-[#DFD8CE] text-[#526071] hover:bg-[#F8F7F4]"
+            >
+              {tr(language, 'Cancel', 'రద్దు')}
+            </button>
+            <button
+              type="submit"
+              disabled={!name.trim() || fixedNum <= 0}
+              className="min-h-[44px] px-5 py-2 text-xs font-bold rounded-xl bg-gradient-to-r from-[#0B1F3A] to-[#0F4C5C] text-white shadow-sm disabled:opacity-50"
+            >
+              {tr(language, 'Add to Bill', 'బిల్‌లో చేర్చండి')} · ₹{total.toFixed(2)}
+            </button>
+          </div>
+        </motion.form>
+      </div>
+    </ModalPortal>
+  );
+};
+
 const ProductQuickAdjustBar: React.FC<{
   product: Product;
   variants: { label: string; price: number }[];
@@ -1696,8 +1968,7 @@ const ProductQuickAdjustBar: React.FC<{
     variantLabel: string | undefined,
     fixedPrice: number,
     unitPrice: number,
-    quantity: number,
-    discount: number
+    quantity: number
   ) => void;
 }> = ({ product, variants, language, onDirectAdd }) => {
   const [selectedVar, setSelectedVar] = useState<string>(variants[0]?.label || '');
@@ -1711,23 +1982,21 @@ const ProductQuickAdjustBar: React.FC<{
 
   const [qty, setQty] = useState<number>(1);
   const [unitPrice, setUnitPrice] = useState<number>(fixedPrice);
-  const [discount, setDiscount] = useState<number>(0);
 
   useEffect(() => {
     setUnitPrice(fixedPrice);
-    setDiscount(0);
   }, [fixedPrice]);
 
   const reducePerPc = Math.max(0, Math.round((fixedPrice - unitPrice) * 100) / 100);
-  const lineTotal = Math.max(0, Math.round((qty * unitPrice - discount) * 100) / 100);
+  const lineTotal = Math.max(0, Math.round(qty * unitPrice * 100) / 100);
 
   return (
-    <div className="mt-2 p-2.5 rounded-xl border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 space-y-2 text-[11px]">
+    <div className="p-3 rounded-2xl border border-[#DFD8CE] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-950 space-y-2.5 text-xs">
       {variants.length > 0 && (
         <select
           value={selectedVar}
           onChange={(e) => setSelectedVar(e.target.value)}
-          className="w-full px-2 py-1 rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-slate-100 font-semibold"
+          className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-slate-100 font-semibold"
         >
           {variants.map((v) => (
             <option key={v.label} value={v.label}>
@@ -1737,21 +2006,18 @@ const ProductQuickAdjustBar: React.FC<{
         </select>
       )}
 
-      <div className="flex items-center justify-between text-[10px] font-mono">
-        <span className="text-[#6D665E] dark:text-slate-400">
-          {tr(language, 'Fixed Price', 'స్థిర ధర')}:{' '}
-          <strong className="text-[#0A2240] dark:text-white">₹{fixedPrice.toFixed(2)}</strong>
-        </span>
-        {reducePerPc > 0 && (
-          <span className="text-[#15803D] dark:text-emerald-400 font-bold">
-            -₹{reducePerPc.toFixed(2)}/{tr(language, 'pc', 'పీస్')}
-          </span>
-        )}
-      </div>
-
-      <div className="grid grid-cols-2 gap-1.5">
+      <div className="grid grid-cols-2 gap-2">
         <div>
-          <label className="block text-[10px] text-[#6D665E] dark:text-slate-400 mb-0.5">
+          <label className="block text-[11px] font-medium text-[#526071] dark:text-slate-400 mb-1">
+            {tr(language, 'Fixed Price (₹)', 'స్థిర ధర (₹)')}
+          </label>
+          <div className="w-full min-h-[42px] px-3 py-2 font-mono font-bold rounded-xl border border-[#E2DBD0] dark:border-slate-700 bg-[#EFEAE0]/70 dark:bg-slate-900 text-[#0B1F3A] dark:text-white tabular-nums flex items-center">
+            ₹{fixedPrice.toFixed(2)}
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[11px] font-medium text-[#526071] dark:text-slate-400 mb-1">
             {tr(language, 'Reduce (₹/pc)', 'తగ్గింపు (₹/పీస్)')}
           </label>
           <input
@@ -1764,12 +2030,12 @@ const ProductQuickAdjustBar: React.FC<{
               const r = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0);
               setUnitPrice(Math.max(0, Math.round((fixedPrice - r) * 100) / 100));
             }}
-            className="w-full px-2 py-1 font-mono font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#15803D] dark:text-emerald-400"
+            className="w-full min-h-[42px] px-3 py-2 font-mono font-bold rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#15803D] dark:text-emerald-400 focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
           />
         </div>
 
         <div>
-          <label className="block text-[10px] text-[#6D665E] dark:text-slate-400 mb-0.5">
+          <label className="block text-[11px] font-medium text-[#526071] dark:text-slate-400 mb-1">
             {tr(language, 'Bill Price (₹)', 'బిల్ ధర (₹)')}
           </label>
           <input
@@ -1778,12 +2044,12 @@ const ProductQuickAdjustBar: React.FC<{
             step="0.01"
             value={unitPrice}
             onChange={(e) => setUnitPrice(Math.max(0, Number(e.target.value) || 0))}
-            className="w-full px-2 py-1 font-mono font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-white"
+            className="w-full min-h-[42px] px-3 py-2 font-mono font-bold rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
           />
         </div>
 
         <div>
-          <label className="block text-[10px] text-[#6D665E] dark:text-slate-400 mb-0.5">
+          <label className="block text-[11px] font-medium text-[#526071] dark:text-slate-400 mb-1">
             {tr(language, 'Qty', 'పరిమాణం')}
           </label>
           <input
@@ -1791,50 +2057,21 @@ const ProductQuickAdjustBar: React.FC<{
             min={1}
             value={qty}
             onChange={(e) => setQty(Math.max(1, Number(e.target.value) || 1))}
-            className="w-full px-2 py-1 font-mono font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-white"
-          />
-        </div>
-
-        <div>
-          <label className="block text-[10px] text-[#6D665E] dark:text-slate-400 mb-0.5">
-            {tr(language, 'Direct Disc (₹)', 'నేరుగా డిస్కౌంట్ (₹)')}
-          </label>
-          <input
-            type="number"
-            min={0}
-            step="0.01"
-            value={discount === 0 ? '' : discount}
-            placeholder="0"
-            onChange={(e) => setDiscount(Math.max(0, Number(e.target.value) || 0))}
-            className="w-full px-2 py-1 font-mono font-semibold rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#9A4307] dark:text-amber-400"
+            className="w-full min-h-[42px] px-3 py-2 font-mono font-bold rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
           />
         </div>
       </div>
 
-      <div className="flex items-center gap-1.5 pt-0.5">
-        {reducePerPc > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              const moveDisc = Math.round(reducePerPc * qty * 100) / 100;
-              onDirectAdd(variants.length > 0 ? selectedVar : undefined, fixedPrice, fixedPrice, qty, discount + moveDisc);
-            }}
-            className="px-2.5 py-1.5 rounded-lg border border-[#C5E8D1] dark:border-emerald-800 bg-[#E7F6EC] dark:bg-emerald-950/50 text-[#15803D] dark:text-emerald-300 font-semibold text-[10px] shrink-0"
-          >
-            {tr(language, 'Add Fixed + Disc', 'స్థిర ధర + డిస్కౌంట్')}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() =>
-            onDirectAdd(variants.length > 0 ? selectedVar : undefined, fixedPrice, unitPrice, qty, discount)
-          }
-          className="flex-1 py-1.5 px-2.5 rounded-lg bg-[#0A2240] hover:bg-[#13325B] text-white font-bold text-[11px] flex items-center justify-center gap-1.5"
-        >
-          <span>{tr(language, 'Add to Bill', 'బిల్‌లో చేర్చండి')}</span>
-          <span className="font-mono">₹{lineTotal.toFixed(2)}</span>
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={() =>
+          onDirectAdd(variants.length > 0 ? selectedVar : undefined, fixedPrice, unitPrice, qty)
+        }
+        className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#0B1F3A] to-[#0F4C5C] hover:opacity-95 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm"
+      >
+        <span>{tr(language, 'Add to Bill', 'బిల్‌లో చేర్చండి')}</span>
+        <span className="font-mono text-[#5EEAD4]">₹{lineTotal.toFixed(2)}</span>
+      </button>
     </div>
   );
 };

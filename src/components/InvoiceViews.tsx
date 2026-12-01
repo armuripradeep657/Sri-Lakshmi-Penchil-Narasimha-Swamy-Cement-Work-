@@ -27,7 +27,7 @@ import {
 } from '../lib/barcodeAndBillImage';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
 import { formatTimestamp } from '../lib/firebase';
-import { resolveBusinessLogoUrl } from '../lib/seedData';
+import { resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from '../lib/seedData';
 import {
   buildWhatsAppDirectUrl,
   buildWhatsAppReceiptText,
@@ -623,7 +623,7 @@ export const A4InvoicePreview: React.FC<{
   const custName = translateCustomerName(bill.customerName, language);
   const payMethod = translatePaymentMethod(bill.paymentMethod, language);
 
-  const logoUrl = resolveBusinessLogoUrl(business.logoUrl);
+  const watermarkUrl = resolveWatermarkLogoUrl(business.logoUrl);
 
   return (
     <div className="print-only-container relative w-full max-w-[780px] bg-white text-[#0A2240] rounded-xl border border-[#E5DDD3] shadow-sm overflow-hidden">
@@ -662,16 +662,16 @@ export const A4InvoicePreview: React.FC<{
       </div>
 
       <div className="relative p-3.5 sm:p-6">
-        {logoUrl && (
+        {watermarkUrl && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
           >
             <img
-              src={logoUrl}
+              src={watermarkUrl}
               alt=""
               referrerPolicy="no-referrer"
-              className="w-56 h-56 sm:w-72 sm:h-72 rounded-3xl object-contain opacity-[0.12] mix-blend-multiply select-none"
+              className="w-64 h-64 sm:w-80 sm:h-80 bg-transparent object-contain opacity-[0.13] mix-blend-multiply select-none"
             />
           </div>
         )}
@@ -960,7 +960,7 @@ export const ThermalReceiptPreview: React.FC<{
   const custName = translateCustomerName(bill.customerName, language);
   const payMethod = translatePaymentMethod(bill.paymentMethod, language);
 
-  const thermalBgLogoUrl = resolveBusinessLogoUrl(business.logoUrl);
+  const thermalBgLogoUrl = resolveWatermarkLogoUrl(business.logoUrl);
 
   return (
     <div
@@ -976,8 +976,8 @@ export const ThermalReceiptPreview: React.FC<{
             alt=""
             referrerPolicy="no-referrer"
             className={`${
-              paperWidth === '58mm' ? 'w-32 h-32' : 'w-44 h-44'
-            } rounded-2xl object-contain grayscale opacity-[0.14] mix-blend-multiply select-none`}
+              paperWidth === '58mm' ? 'w-36 h-36' : 'w-48 h-48'
+            } bg-transparent object-contain grayscale opacity-[0.15] mix-blend-multiply select-none`}
           />
         </div>
       )}
@@ -985,10 +985,10 @@ export const ThermalReceiptPreview: React.FC<{
       <div className="text-center space-y-1 pb-2 border-b border-dashed border-slate-400">
         {(settings?.showThermalLogo ?? settings?.showLogo) !== false && (
           <img
-            src={resolveBusinessLogoUrl(business.logoUrl)}
+            src={thermalBgLogoUrl}
             alt={bizName}
             referrerPolicy="no-referrer"
-            className="w-14 h-14 rounded-lg mx-auto object-contain grayscale"
+            className="w-16 h-16 mx-auto bg-transparent object-contain grayscale"
           />
         )}
         <div className="font-bold text-xs uppercase">{bizName}</div>

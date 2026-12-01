@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useBillingData } from '../context/BillingDataContext';
-import { firebaseProjectId, formatTimestamp } from '../lib/firebase';
+import { formatTimestamp } from '../lib/firebase';
 import {
   compressProfilePhoto,
   isValidFourDigitMpin,
@@ -638,15 +638,13 @@ export const ProfilePage: React.FC = () => {
           >
             <div>{credsNotice.text}</div>
             {emailPasswordDisabled && credsNotice.type === 'err' && (
-              <a
-                href={`https://console.firebase.google.com/project/${firebaseProjectId}/authentication/providers`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] text-white text-[11px] font-semibold"
-              >
-                {tr(language, 'Enable Email/Password in Firebase Console', 'ఫైర్‌బేస్ కన్సోల్‌లో ఇమెయిల్/పాస్‌వర్డ్ ప్రారంభించండి')}{' '}
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              <div className="text-[11px] opacity-90">
+                {tr(
+                  language,
+                  'Please ask the business administrator to enable password sign-in in authentication settings.',
+                  'దయచేసి వ్యాపార అడ్మినిస్ట్రేటర్‌ను పాస్‌వర్డ్ లాగిన్ సక్రియం చేయమని అడగండి.'
+                )}
+              </div>
             )}
           </div>
         )}

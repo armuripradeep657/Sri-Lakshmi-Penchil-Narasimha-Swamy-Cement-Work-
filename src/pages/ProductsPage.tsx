@@ -1,13 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  AlertCircle,
   Barcode,
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Download,
   Edit3,
   Image as ImageIcon,
   Languages,
+  Link2,
   Loader2,
   Plus,
   RefreshCw,
@@ -21,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
+import { apiFetch } from '../lib/apiClient';
 import { parseVariants } from '../lib/seedData';
 import { Product } from '../types/billing';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
@@ -72,29 +77,42 @@ function serializeSizeRows(rows: SizeRow[]): string {
     .slice(0, 1000);
 }
 
+const MAX_STORED_IMAGE_CHARS = 280000;
+
 function compressCanvasSource(
   source: HTMLImageElement | HTMLVideoElement,
   naturalWidth: number,
   naturalHeight: number,
-  maxDim = 512,
+  maxDim = 640,
   quality = 0.84
 ): string {
-  const scale = Math.min(1, maxDim / Math.max(naturalWidth, naturalHeight));
-  const targetW = Math.max(1, Math.round(naturalWidth * scale));
-  const targetH = Math.max(1, Math.round(naturalHeight * scale));
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Image processing unavailable in this browser.');
-  }
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, targetW, targetH);
-  ctx.drawImage(source, 0, 0, targetW, targetH);
-  let dataUrl = canvas.toDataURL('image/jpeg', quality);
-  if (dataUrl.length > 340000) {
-    dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+  const renderScaled = (dim: number, q: number): string => {
+    const scale = Math.min(1, dim / Math.max(naturalWidth, naturalHeight));
+    const targetW = Math.max(1, Math.round(naturalWidth * scale));
+    const targetH = Math.max(1, Math.round(naturalHeight * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Image processing unavailable in this browser.');
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(source, 0, 0, targetW, targetH);
+    return canvas.toDataURL('image/jpeg', q);
+  };
+
+  let dataUrl = renderScaled(maxDim, quality);
+  const attempts: Array<[number, number]> = [
+    [maxDim, 0.72],
+    [512, 0.68],
+    [440, 0.6],
+    [360, 0.52],
+  ];
+  for (const [dim, q] of attempts) {
+    if (dataUrl.length <= MAX_STORED_IMAGE_CHARS) break;
+    dataUrl = renderScaled(dim, q);
   }
   return dataUrl;
 }
@@ -102,6 +120,9 @@ function compressCanvasSource(
 async function compressImageSource(input: File | string): Promise<string> {
   if (typeof input === 'string' && !input.startsWith('data:') && !input.startsWith('blob:')) {
     return input;
+  }
+  if (input instanceof File && input.type && !input.type.startsWith('image/')) {
+    throw new Error('Please choose an image file (JPG, PNG, or WEBP).');
   }
 
   const objectUrl = typeof input === 'string' ? null : URL.createObjectURL(input);
@@ -125,6 +146,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
   const [search, setSearch] = useState('');
   const [catFilter, setCatFilter] = useState('All');
   const [editing, setEditing] = useState<Partial<Product> | null>(null);
+  const [autoOpenCamera, setAutoOpenCamera] = useState(false);
   const [barcodePreviewProduct, setBarcodePreviewProduct] = useState<Product | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [deleteConfirmProduct, setDeleteConfirmProduct] = useState<Product | null>(null);
@@ -215,7 +237,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
         <div className="flex flex-wrap items-center justify-end gap-2">
           <motion.button
             whileTap={{ scale: 0.95 }}
-            onClick={() =>
+            onClick={() => {
+              setAutoOpenCamera(false);
               setEditing({
                 name: '',
                 nameTe: '',
@@ -228,8 +251,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
                 taxRate: 0,
                 unit: 'Piece',
                 variantsSummary: '',
-              })
-            }
+              });
+            }}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-bold hover:bg-[#13325B] shadow-sm"
           >
             <Plus className="w-4 h-4" /> {tr(language, 'Add Product', 'కొత్త ఉత్పత్తి చేర్చండి')}
@@ -317,7 +340,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
               }`}
             >
               <div className="flex gap-3.5 justify-between">
-                <div className="w-20 h-20 rounded-xl bg-[#F6F1EA] dark:bg-slate-800 border border-[#E5DDD3] dark:border-slate-700 shrink-0 overflow-hidden flex items-center justify-center">
+                <div className="relative w-20 h-20 rounded-xl bg-[#F6F1EA] dark:bg-slate-800 border border-[#E5DDD3] dark:border-slate-700 shrink-0 overflow-hidden flex items-center justify-center group">
                   <img
                     src={resolveProductImage(product)}
                     alt={product.name}
@@ -328,6 +351,19 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
                     }}
                     className="w-full h-full object-cover"
                   />
+                  {canManage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoOpenCamera(true);
+                        setEditing(product);
+                      }}
+                      title={tr(language, 'Snap / Update Product Photo', 'కెమెరాతో ఉత్పత్తి ఫోటో మార్చండి')}
+                      className="absolute bottom-1 right-1 p-1.5 rounded-lg bg-[#0A2240]/85 hover:bg-[#0A2240] text-white shadow-sm transition-transform active:scale-95"
+                    >
+                      <Camera className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
 
                 <div className="flex-1 min-w-0">
@@ -362,7 +398,10 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEditing(product)}
+                          onClick={() => {
+                            setAutoOpenCamera(false);
+                            setEditing(product);
+                          }}
                           title={tr(language, 'Edit Full Product & Photo', 'ఉత్పత్తి & ఫోటో సవరించు')}
                           className="p-1.5 rounded-lg border border-[#DFD7CC] dark:border-slate-700 text-[#0A2240] dark:text-slate-300 hover:bg-[#F6F1EA] dark:hover:bg-slate-800"
                         >
@@ -581,13 +620,25 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
           initial={editing}
           categories={categories.map((c) => c.name)}
           language={language}
-          onClose={() => setEditing(null)}
+          autoOpenCamera={autoOpenCamera}
+          onClose={() => {
+            setAutoOpenCamera(false);
+            setEditing(null);
+          }}
           onSave={async (data) => {
             if (data.category && !categories.some((c) => c.name === data.category)) {
               await saveCategory(data.category);
             }
             await saveProduct(data);
+            setAutoOpenCamera(false);
             setEditing(null);
+            setStatusMsg(
+              tr(
+                language,
+                `Saved "${data.name}" successfully.`,
+                `"${data.nameTe || data.name}" విజయవంతంగా సేవ్ చేయబడింది.`
+              )
+            );
           }}
         />
       )}
@@ -735,6 +786,7 @@ const ProductEditorModal: React.FC<{
   initial: Partial<Product>;
   categories: string[];
   language: 'en' | 'te';
+  autoOpenCamera?: boolean;
   onClose: () => void;
   onSave: (
     data: Partial<Product> & {
@@ -746,7 +798,8 @@ const ProductEditorModal: React.FC<{
       taxRate: number;
     }
   ) => Promise<void>;
-}> = ({ initial, categories, language, onClose, onSave }) => {
+}> = ({ initial, categories, language, autoOpenCamera = false, onClose, onSave }) => {
+  const initialImageUrl = initial.imageUrl || '';
   const [form, setForm] = useState({
     id: initial.id,
     productCode: initial.productCode || '',
@@ -761,7 +814,7 @@ const ProductEditorModal: React.FC<{
     taxRate: 0,
     unit: initial.unit || 'Piece',
     variantsSummary: initial.variantsSummary || '',
-    imageUrl: initial.imageUrl || '',
+    imageUrl: initialImageUrl,
     description: initial.description || '',
   });
   const [sizeRows, setSizeRows] = useState<SizeRow[]>(() => variantsToSizeRows(initial.variantsSummary));
@@ -770,13 +823,19 @@ const ProductEditorModal: React.FC<{
   const [generatingImg, setGeneratingImg] = useState(false);
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoNotice, setPhotoNotice] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [isDraggingPhoto, setIsDraggingPhoto] = useState(false);
+  const [showAdvancedPhotoTools, setShowAdvancedPhotoTools] = useState(false);
 
-  // Live Camera Photo state
-  const [cameraOpen, setCameraOpen] = useState(false);
+  // Integrated Live Camera Photo state
+  const [cameraOpen, setCameraOpen] = useState(autoOpenCamera);
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [capturedPreview, setCapturedPreview] = useState<string | null>(null);
+  const [shutterFlash, setShutterFlash] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -796,20 +855,22 @@ const ProductEditorModal: React.FC<{
   useEffect(() => {
     if (!cameraOpen) {
       stopCameraStream();
+      setCapturedPreview(null);
       return;
     }
 
     let cancelled = false;
     setCameraError(null);
     setCameraReady(false);
+    setCapturedPreview(null);
 
     (async () => {
       if (!navigator.mediaDevices?.getUserMedia) {
         setCameraError(
           tr(
             language,
-            'Live camera unavailable here. Use "Device Camera File" or "Upload Photo".',
-            'లైవ్ కెమెరా ఇక్కడ అందుబాటులో లేదు. "పరికర కెమెరా" లేదా "ఫోటో అప్‌లోడ్" వాడండి.'
+            'Live camera is not available in this browser. Use "Phone Camera" or "Upload Photo".',
+            'ఈ బ్రౌజర్‌లో లైవ్ కెమెరా అందుబాటులో లేదు. "ఫోన్ కెమెరా" లేదా "ఫోటో అప్‌లోడ్" వాడండి.'
           )
         );
         return;
@@ -834,8 +895,8 @@ const ProductEditorModal: React.FC<{
           setCameraError(
             tr(
               language,
-              'Camera permission denied or blocked. Use "Device Camera File" or "Upload Photo" below.',
-              'కెమెరా అనుమతి నిరాకరించబడింది. క్రింద ఉన్న "పరికర కెమెరా" లేదా "ఫోటో అప్‌లోడ్" వాడండి.'
+              'Camera access was blocked or no camera was found. Use "Phone Camera" or "Upload Photo".',
+              'కెమెరా అనుమతి నిరాకరించబడింది లేదా కెమెరా కనబడలేదు. "ఫోన్ కెమెరా" లేదా "ఫోటో అప్‌లోడ్" వాడండి.'
             )
           );
         }
@@ -848,36 +909,62 @@ const ProductEditorModal: React.FC<{
     };
   }, [cameraOpen, facingMode, language, stopCameraStream]);
 
+  const applySelectedPhotoFile = useCallback(
+    async (file: File) => {
+      setProcessingPhoto(true);
+      setPhotoError(null);
+      setPhotoNotice(null);
+      try {
+        const compressed = await compressImageSource(file);
+        setForm((f) => ({ ...f, imageUrl: compressed }));
+        setCameraOpen(false);
+        setCapturedPreview(null);
+        setPhotoNotice(
+          tr(
+            language,
+            'Photo ready! Click "Save Product" to update the catalog.',
+            'ఫోటో సిద్ధంగా ఉంది! సేవ్ చేయడానికి "ఉత్పత్తిని సేవ్ చేయి" నొక్కండి.'
+          )
+        );
+      } catch (err) {
+        setPhotoError(
+          err instanceof Error
+            ? err.message
+            : tr(language, 'Could not process image file.', 'చిత్రాన్ని ప్రాసెస్ చేయడం సాధ్యం కాలేదు.')
+        );
+      } finally {
+        setProcessingPhoto(false);
+      }
+    },
+    [language]
+  );
+
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setProcessingPhoto(true);
-    setPhotoError(null);
-    try {
-      const compressed = await compressImageSource(file);
-      setForm((f) => ({ ...f, imageUrl: compressed }));
-      setCameraOpen(false);
-    } catch (err) {
-      setPhotoError(
-        err instanceof Error
-          ? err.message
-          : tr(language, 'Could not process image file.', 'చిత్రాన్ని ప్రాసెస్ చేయడం సాధ్యం కాలేదు.')
-      );
-    } finally {
-      setProcessingPhoto(false);
-    }
+    await applySelectedPhotoFile(file);
   };
 
-  const handleCaptureCameraFrame = () => {
+  const handleDropPhoto = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDraggingPhoto(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    await applySelectedPhotoFile(file);
+  };
+
+  const handleSnapCameraFrame = () => {
     const video = videoRef.current;
     if (!video || !video.videoWidth || !video.videoHeight) return;
     setProcessingPhoto(true);
     setPhotoError(null);
+    setShutterFlash(true);
+    window.setTimeout(() => setShutterFlash(false), 180);
     try {
       const compressed = compressCanvasSource(video, video.videoWidth, video.videoHeight);
-      setForm((f) => ({ ...f, imageUrl: compressed }));
-      setCameraOpen(false);
+      setCapturedPreview(compressed);
     } catch (err) {
       setPhotoError(
         err instanceof Error
@@ -889,12 +976,26 @@ const ProductEditorModal: React.FC<{
     }
   };
 
+  const handleConfirmCapturedPhoto = () => {
+    if (!capturedPreview) return;
+    setForm((f) => ({ ...f, imageUrl: capturedPreview }));
+    setCapturedPreview(null);
+    setCameraOpen(false);
+    setPhotoNotice(
+      tr(
+        language,
+        'Camera photo applied! Click "Save Product" to save your change.',
+        'కెమెరా ఫోటో జతచేయబడింది! సేవ్ చేయడానికి "ఉత్పత్తిని సేవ్ చేయి" నొక్కండి.'
+      )
+    );
+  };
+
   const handleTranslateTe = async () => {
     if (!form.name.trim()) return;
     setTranslating(true);
     setPhotoError(null);
     try {
-      const res = await fetch('/api/ai/quick-assist', {
+      const res = await apiFetch('/api/ai/quick-assist', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ task: 'translate_telugu', input: form.name }),
@@ -918,8 +1019,9 @@ const ProductEditorModal: React.FC<{
     }
     setGeneratingImg(true);
     setPhotoError(null);
+    setPhotoNotice(null);
     try {
-      const res = await fetch('/api/ai/generate-product-image', {
+      const res = await apiFetch('/api/ai/generate-product-image', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -933,14 +1035,22 @@ const ProductEditorModal: React.FC<{
       const compressed = await compressImageSource(data.imageDataUrl);
       setForm((f) => ({ ...f, imageUrl: compressed }));
       setCameraOpen(false);
+      setCapturedPreview(null);
+      setPhotoNotice(
+        tr(
+          language,
+          'Studio photo generated! Click "Save Product" to update.',
+          'స్టూడియో ఫోటో తయారైంది! సేవ్ చేయడానికి "ఉత్పత్తిని సేవ్ చేయి" నొక్కండి.'
+        )
+      );
     } catch (err) {
       setPhotoError(
         err instanceof Error
           ? err.message
           : tr(
               language,
-              'AI studio photo generation failed. You can upload from device or take a camera photo anytime.',
-              'ఏఐ ఫోటో తయారీ విఫలమైంది. మీరు పరికరం నుండి అప్‌లోడ్ చేయవచ్చు లేదా కెమెరాతో ఫోటో తీయవచ్చు.'
+              'Studio photo generation failed. You can snap a camera photo or upload from your device anytime.',
+              'ఫోటో తయారీ విఫలమైంది. మీరు కెమెరాతో ఫోటో తీయవచ్చు లేదా పరికరం నుండి అప్‌లోడ్ చేయవచ్చు.'
             )
       );
     } finally {
@@ -951,6 +1061,7 @@ const ProductEditorModal: React.FC<{
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setSaveError(null);
     try {
       const serializedVariants = serializeSizeRows(sizeRows);
       const parsedVariants = parseVariants(serializedVariants);
@@ -959,12 +1070,21 @@ const ProductEditorModal: React.FC<{
           ? Number(form.sellingPrice)
           : parsedVariants[0]?.price ?? 0;
 
+      const finalImageUrl = capturedPreview || form.imageUrl;
+
       stopCameraStream();
       await onSave({
         ...form,
+        imageUrl: finalImageUrl,
         variantsSummary: serializedVariants,
         sellingPrice: effectiveSellingPrice,
       });
+    } catch (err) {
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : tr(language, 'Could not save product. Please try again.', 'ఉత్పత్తిని సేవ్ చేయడం విఫలమైంది. మళ్లీ ప్రయత్నించండి.')
+      );
     } finally {
       setSaving(false);
     }
@@ -973,8 +1093,9 @@ const ProductEditorModal: React.FC<{
   const previewSrc = resolveProductImage({
     name: form.name || 'Product',
     category: form.category,
-    imageUrl: form.imageUrl,
+    imageUrl: capturedPreview || form.imageUrl,
   });
+  const photoChanged = (capturedPreview || form.imageUrl) !== initialImageUrl;
 
   return (
     <ModalPortal>
@@ -1004,6 +1125,383 @@ const ProductEditorModal: React.FC<{
 
           {/* Scrollable Body */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
+            {/* Prominent Camera-Integrated Product Photo Uploader */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingPhoto(true);
+              }}
+              onDragLeave={(e) => {
+                e.preventDefault();
+                setIsDraggingPhoto(false);
+              }}
+              onDrop={handleDropPhoto}
+              className={`p-3.5 sm:p-4 rounded-2xl border-2 transition-colors space-y-3 ${
+                isDraggingPhoto
+                  ? 'border-[#0A2240] bg-sky-50/70 dark:bg-sky-950/30 border-dashed'
+                  : 'border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-xs sm:text-sm text-[#0A2240] dark:text-slate-100 flex items-center gap-1.5">
+                    <Camera className="w-4 h-4 text-[#9A4307]" />
+                    {tr(language, 'Product Photo', 'ఉత్పత్తి ఫోటో')}
+                  </span>
+                  {photoChanged ? (
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
+                      {tr(language, 'New Photo Ready', 'కొత్త ఫోటో సిద్ధం')}
+                    </span>
+                  ) : form.imageUrl ? (
+                    <span className="px-2 py-0.5 rounded-md bg-[#EFE8DF] dark:bg-slate-800 text-[#6D665E] dark:text-slate-300 text-[10px] font-semibold">
+                      {tr(language, 'Custom Photo', 'కస్టమ్ ఫోటో')}
+                    </span>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-md bg-[#EFE8DF] dark:bg-slate-800 text-[#6D665E] dark:text-slate-400 text-[10px] font-medium">
+                      {tr(language, 'Default Visual', 'డిఫాల్ట్ చిత్రం')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {photoChanged && initialImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCapturedPreview(null);
+                        setForm((f) => ({ ...f, imageUrl: initialImageUrl }));
+                        setPhotoNotice(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-[#0A2240] dark:text-slate-300 hover:bg-[#F6F1EA]"
+                    >
+                      <RotateCcw className="w-3 h-3" /> {tr(language, 'Revert', 'మునుపటిది')}
+                    </button>
+                  )}
+                  {(form.imageUrl || capturedPreview) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCapturedPreview(null);
+                        setForm((f) => ({ ...f, imageUrl: '' }));
+                        setPhotoNotice(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-[#6D665E] hover:text-[#C23B2B]"
+                    >
+                      <Trash2 className="w-3 h-3" /> {tr(language, 'Clear', 'తొలగించు')}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <input
+                ref={uploadInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleUploadFile}
+                className="hidden"
+              />
+              <input
+                ref={cameraFileFallbackRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleUploadFile}
+                className="hidden"
+              />
+
+              <div className="flex flex-col sm:flex-row gap-3.5 items-center sm:items-start">
+                {/* Clickable Square Photo Preview + Drop Target */}
+                <button
+                  type="button"
+                  onClick={() => uploadInputRef.current?.click()}
+                  title={tr(language, 'Click to upload or drop a photo here', 'ఫోటో అప్‌లోడ్ చేయడానికి నొక్కండి')}
+                  className="group relative w-28 h-28 sm:w-32 sm:h-32 rounded-2xl bg-white dark:bg-slate-900 border border-[#DFD7CC] dark:border-slate-700 shrink-0 overflow-hidden flex items-center justify-center shadow-sm"
+                >
+                  <img
+                    src={previewSrc}
+                    alt={form.name || 'Product preview'}
+                    referrerPolicy="no-referrer"
+                    onError={(e) => {
+                      const fallback = getDefaultProductImage(form.name || 'Product', form.category);
+                      if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
+                    }}
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center gap-1 text-white text-[10px] font-semibold px-2 text-center">
+                    <Upload className="w-4 h-4" />
+                    <span>{tr(language, 'Change Photo', 'ఫోటో మార్చు')}</span>
+                  </div>
+                  {processingPhoto && (
+                    <div className="absolute inset-0 bg-black/55 flex items-center justify-center text-white">
+                      <Loader2 className="w-6 h-6 animate-spin" />
+                    </div>
+                  )}
+                </button>
+
+                {/* Primary Camera + Upload Controls */}
+                <div className="flex-1 w-full space-y-2.5">
+                  <p className="text-[11px] text-[#6D665E] dark:text-slate-400 leading-relaxed">
+                    {tr(
+                      language,
+                      'Snap a live photo with your camera or upload an image to update this product visual entry.',
+                      'ఉత్పత్తి ఫోటోను అప్‌డేట్ చేయడానికి కెమెరాతో ఫోటో తీయండి లేదా పరికరం నుండి అప్‌లోడ్ చేయండి.'
+                    )}
+                  </p>
+
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPhotoError(null);
+                        setPhotoNotice(null);
+                        setCameraOpen((prev) => !prev);
+                      }}
+                      disabled={processingPhoto}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold shadow-sm transition-colors disabled:opacity-50 ${
+                        cameraOpen
+                          ? 'bg-[#9A4307] hover:bg-[#7C3405] text-white'
+                          : 'bg-[#0A2240] hover:bg-[#13325B] text-white'
+                      }`}
+                    >
+                      <Camera className="w-4 h-4" />
+                      {cameraOpen
+                        ? tr(language, 'Close Camera', 'కెమెరా మూసివేయి')
+                        : tr(language, 'Snap with Camera', 'కెమెరాతో ఫోటో తీయి')}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => cameraFileFallbackRef.current?.click()}
+                      disabled={processingPhoto}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0A2240] dark:text-slate-200 text-xs font-semibold hover:bg-[#F6F1EA] dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5 text-[#9A4307]" />
+                      {tr(language, 'Phone Camera', 'ఫోన్ కెమెరా')}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => uploadInputRef.current?.click()}
+                      disabled={processingPhoto}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0A2240] dark:text-slate-200 text-xs font-semibold hover:bg-[#F6F1EA] dark:hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[#9A4307]" />
+                      {tr(language, 'Upload Image', 'చిత్రం అప్‌లోడ్')}
+                    </button>
+                  </div>
+
+                  {/* Secondary Options Toggle (Paste URL / Studio Generate) */}
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedPhotoTools((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#6D665E] dark:text-slate-400 hover:text-[#0A2240] dark:hover:text-slate-200"
+                    >
+                      {showAdvancedPhotoTools ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      {tr(language, 'More photo options (URL or Studio Generator)', 'మరిన్ని ఫోటో ఎంపికలు (లింక్ లేదా స్టూడియో ఫోటో)')}
+                    </button>
+
+                    {showAdvancedPhotoTools && (
+                      <div className="mt-2 pt-2 border-t border-[#E5DDD3] dark:border-slate-800 flex flex-col sm:flex-row gap-2">
+                        <div className="relative flex-1">
+                          <Link2 className="w-3.5 h-3.5 text-[#8A8279] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                          <input
+                            value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
+                            onChange={(e) => {
+                              setCapturedPreview(null);
+                              setForm({ ...form, imageUrl: e.target.value });
+                            }}
+                            placeholder={
+                              form.imageUrl.startsWith('data:')
+                                ? tr(language, 'Captured photo attached (auto-compressed)', 'ఫోటో జతచేయబడింది')
+                                : tr(language, 'Paste image URL (https://...)', 'చిత్రం లింక్ (https://...)')
+                            }
+                            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
+                          />
+                        </div>
+                        <div className="inline-flex items-center gap-1 shrink-0">
+                          <select
+                            value={imageSize}
+                            onChange={(e) => setImageSize(e.target.value as '1K' | '2K' | '4K')}
+                            className="px-2 py-1.5 text-xs font-mono rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
+                          >
+                            <option value="1K">1K</option>
+                            <option value="2K">2K</option>
+                            <option value="4K">4K</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={handleGenerateImage}
+                            disabled={generatingImg || processingPhoto}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#13325B] disabled:opacity-50"
+                          >
+                            {generatingImg ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                            )}
+                            {generatingImg
+                              ? tr(language, 'Generating...', 'తయారవుతోంది...')
+                              : tr(language, 'Studio Photo', 'స్టూడియో ఫోటో')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Integrated Live Camera Viewfinder with Framing Guide & Review Step */}
+              {cameraOpen && (
+                <div className="rounded-xl border border-[#DFD7CC] dark:border-slate-700 bg-slate-950 overflow-hidden space-y-2.5 p-2.5">
+                  <div className="relative rounded-lg overflow-hidden bg-black aspect-[4/3] max-h-72 mx-auto w-full flex items-center justify-center">
+                    <video
+                      ref={videoRef}
+                      playsInline
+                      muted
+                      autoPlay
+                      className={`w-full h-full object-cover ${
+                        cameraReady && !capturedPreview ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+
+                    {/* Subtle Square Product Framing Guide while live */}
+                    {cameraReady && !capturedPreview && (
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-2xl border-2 border-white/60 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]" />
+                        <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-black/65 text-[10px] font-bold text-white tracking-wide flex items-center gap-1.5">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          {facingMode === 'environment'
+                            ? tr(language, 'REAR CAMERA', 'వెనుక కెమెరా')
+                            : tr(language, 'FRONT CAMERA', 'ముందు కెమెరా')}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Frozen Captured Photo Review */}
+                    {capturedPreview && (
+                      <div className="absolute inset-0 bg-black flex items-center justify-center">
+                        <img
+                          src={capturedPreview}
+                          alt={tr(language, 'Captured product photo', 'తీసిన ఉత్పత్తి ఫోటో')}
+                          className="w-full h-full object-contain"
+                        />
+                        <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-emerald-600/90 text-[10px] font-bold text-white">
+                          {tr(language, 'Preview — Use or Retake', 'ప్రివ్యూ — ఉపయోగించండి లేదా మళ్లీ తీయండి')}
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Shutter Flash Feedback */}
+                    {shutterFlash && (
+                      <div className="pointer-events-none absolute inset-0 bg-white/80 transition-opacity" />
+                    )}
+
+                    {!cameraReady && !cameraError && !capturedPreview && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-[#E5DDD3] text-xs">
+                        <Loader2 className="w-6 h-6 animate-spin" />
+                        <span>{tr(language, 'Starting camera...', 'కెమెరా ప్రారంభమవుతోంది...')}</span>
+                      </div>
+                    )}
+
+                    {cameraError && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center gap-2.5 p-4 text-center text-xs text-amber-200 bg-slate-950/90">
+                        <p className="max-w-sm leading-relaxed">{cameraError}</p>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => cameraFileFallbackRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] text-white font-semibold"
+                          >
+                            <Camera className="w-3.5 h-3.5" />
+                            {tr(language, 'Open Phone Camera', 'ఫోన్ కెమెరా తెరవండి')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => uploadInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 text-white font-semibold"
+                          >
+                            <Upload className="w-3.5 h-3.5" />
+                            {tr(language, 'Upload Image', 'చిత్రం అప్‌లోడ్')}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Viewfinder Controls */}
+                  {capturedPreview ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCapturedPreview(null)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {tr(language, 'Retake', 'మళ్లీ తీయి')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleConfirmCapturedPhoto}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-sm"
+                      >
+                        <Check className="w-4 h-4" />
+                        {tr(language, 'Use This Photo', 'ఈ ఫోటో ఉపయోగించు')}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-semibold hover:bg-slate-700"
+                        >
+                          <RefreshCw className="w-3 h-3" /> {tr(language, 'Flip Camera', 'కెమెరా మార్చు')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => cameraFileFallbackRef.current?.click()}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-semibold hover:bg-slate-700"
+                        >
+                          <ImageIcon className="w-3 h-3" /> {tr(language, 'Native Camera', 'ఫోన్ కెమెరా')}
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!cameraReady || processingPhoto}
+                        onClick={handleSnapCameraFrame}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-45 shadow-sm"
+                      >
+                        <Camera className="w-4 h-4" />
+                        {tr(language, 'Snap Photo', 'ఫోటో తీయి')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {photoNotice && (
+                <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  <Check className="w-3.5 h-3.5 shrink-0" />
+                  <span>{photoNotice}</span>
+                </div>
+              )}
+              {photoError && (
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#C23B2B] dark:text-rose-400">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>{photoError}</span>
+                </div>
+              )}
+            </div>
+
+            {saveError && (
+              <div className="rounded-xl bg-[#FCE8E6] dark:bg-rose-950/50 border border-[#F5C6C0] dark:border-rose-900 px-3.5 py-2.5 text-xs text-[#C23B2B] dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{saveError}</span>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="block font-medium text-[#6D665E] dark:text-slate-300 mb-1">
@@ -1258,198 +1756,6 @@ const ProductEditorModal: React.FC<{
                     ))}
                   </div>
                 )}
-              </div>
-
-              {/* Product Photo: Generate Studio Photo + Upload from Device + Take Camera Photo */}
-              <div className="sm:col-span-2 p-3.5 rounded-xl border border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold text-[#1F242B] dark:text-slate-100 flex items-center gap-1.5">
-                    <ImageIcon className="w-4 h-4 text-[#9A4307]" />{' '}
-                    {tr(language, 'Product Photo (Generate, Upload, or Camera)', 'ఉత్పత్తి ఫోటో (తయారీ, అప్‌లోడ్ లేదా కెమెరా)')}
-                  </span>
-                  {form.imageUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setForm((f) => ({ ...f, imageUrl: '' }))}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-[#6D665E] hover:text-[#C23B2B]"
-                    >
-                      <RotateCcw className="w-3 h-3" /> {tr(language, 'Reset Photo', 'ఫోటో తీసివేయి')}
-                    </button>
-                  )}
-                </div>
-
-                <input
-                  ref={uploadInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleUploadFile}
-                  className="hidden"
-                />
-                <input
-                  ref={cameraFileFallbackRef}
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleUploadFile}
-                  className="hidden"
-                />
-
-                <div className="flex flex-col sm:flex-row gap-3 items-start">
-                  {/* Live Square Photo Preview */}
-                  <div className="w-24 h-24 rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-700 shrink-0 overflow-hidden flex items-center justify-center relative">
-                    <img
-                      src={previewSrc}
-                      alt={form.name || 'Product preview'}
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        const fallback = getDefaultProductImage(form.name || 'Product', form.category);
-                        if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
-                      }}
-                      className="w-full h-full object-cover"
-                    />
-                    {processingPhoto && (
-                      <div className="absolute inset-0 bg-black/50 flex items-center justify-center text-white">
-                        <Loader2 className="w-5 h-5 animate-spin" />
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 3 Photo Action Controls */}
-                  <div className="flex-1 w-full space-y-2">
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => uploadInputRef.current?.click()}
-                        disabled={processingPhoto}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0A2240] dark:text-slate-200 text-xs font-semibold hover:bg-[#F6F1EA] dark:hover:bg-slate-800 disabled:opacity-50"
-                      >
-                        <Upload className="w-3.5 h-3.5 text-[#9A4307]" />
-                        {tr(language, 'Upload from Device', 'పరికరం నుండి అప్‌లోడ్')}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setCameraOpen((prev) => !prev)}
-                        disabled={processingPhoto}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors disabled:opacity-50 ${
-                          cameraOpen
-                            ? 'bg-[#0A2240] border-[#0A2240] text-white'
-                            : 'border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0A2240] dark:text-slate-200 hover:bg-[#F6F1EA] dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                        {cameraOpen
-                          ? tr(language, 'Close Camera', 'కెమెరా మూసివేయి')
-                          : tr(language, 'Take Camera Photo', 'కెమెరాతో ఫోటో తీయి')}
-                      </button>
-
-                      <div className="inline-flex items-center gap-1">
-                        <select
-                          value={imageSize}
-                          onChange={(e) => setImageSize(e.target.value as '1K' | '2K' | '4K')}
-                          className="px-2 py-1.5 text-xs font-mono rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
-                        >
-                          <option value="1K">1K</option>
-                          <option value="2K">2K</option>
-                          <option value="4K">4K</option>
-                        </select>
-                        <button
-                          type="button"
-                          onClick={handleGenerateImage}
-                          disabled={generatingImg || processingPhoto}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#0A2240] disabled:opacity-50"
-                        >
-                          {generatingImg ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                          )}
-                          {generatingImg
-                            ? tr(language, 'Generating...', 'తయారవుతోంది...')
-                            : tr(language, 'Generate Photo', 'ఫోటో తయారు చేయి')}
-                        </button>
-                      </div>
-                    </div>
-
-                    <input
-                      value={form.imageUrl.startsWith('data:') ? '' : form.imageUrl}
-                      onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                      placeholder={
-                        form.imageUrl.startsWith('data:')
-                          ? tr(
-                              language,
-                              'Custom compressed photo attached (saved automatically)',
-                              'కస్టమ్ ఫోటో జతచేయబడింది (స్వయంచాలకంగా సేవ్ అవుతుంది)'
-                            )
-                          : tr(language, 'Or paste image URL (https://...)', 'లేదా చిత్రం లింక్ (https://...)')
-                      }
-                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
-                    />
-                  </div>
-                </div>
-
-                {/* Inline Live Camera Capture Panel */}
-                {cameraOpen && (
-                  <div className="rounded-xl border border-[#DFD7CC] dark:border-slate-700 bg-slate-950 overflow-hidden space-y-2 p-2.5">
-                    <div className="relative rounded-lg overflow-hidden bg-black aspect-[4/3] flex items-center justify-center">
-                      <video
-                        ref={videoRef}
-                        playsInline
-                        muted
-                        autoPlay
-                        className={`w-full h-full object-cover ${cameraReady ? 'opacity-100' : 'opacity-0'}`}
-                      />
-                      {!cameraReady && !cameraError && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-[#E5DDD3] text-xs">
-                          <Loader2 className="w-6 h-6 animate-spin" />
-                          <span>{tr(language, 'Starting camera...', 'కెమెరా ప్రారంభమవుతోంది...')}</span>
-                        </div>
-                      )}
-                      {cameraError && (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-xs text-amber-200">
-                          <p>{cameraError}</p>
-                          <button
-                            type="button"
-                            onClick={() => cameraFileFallbackRef.current?.click()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] text-white font-semibold"
-                          >
-                            <Camera className="w-3.5 h-3.5" />
-                            {tr(language, 'Open Device Camera', 'పరికర కెమెరా తెరవండి')}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-semibold hover:bg-slate-700"
-                        >
-                          <RefreshCw className="w-3 h-3" /> {tr(language, 'Flip', 'మార్చు')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => cameraFileFallbackRef.current?.click()}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-semibold hover:bg-slate-700"
-                        >
-                          <Upload className="w-3 h-3" /> {tr(language, 'Device Camera File', 'పరికర కెమెరా ఫైల్')}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={!cameraReady}
-                        onClick={handleCaptureCameraFrame}
-                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold disabled:opacity-45"
-                      >
-                        <Camera className="w-3.5 h-3.5" />
-                        {tr(language, 'Capture Photo', 'ఫోటో తీయి')}
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                {photoError && <p className="text-[11px] text-[#9A4307] dark:text-amber-400">{photoError}</p>}
               </div>
             </div>
           </div>

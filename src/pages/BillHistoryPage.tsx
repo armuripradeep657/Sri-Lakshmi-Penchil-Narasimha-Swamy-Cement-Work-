@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { CartItemInput, useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
+import { maskPhone, sanitizePublicError } from '../lib/e2eCrypto';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
 import { parseVariants } from '../lib/seedData';
@@ -70,7 +71,7 @@ export const BillHistoryPage: React.FC = () => {
     requestBillEditApproval,
     logMessageDispatch,
   } = useBillingData();
-  const { isAdmin, activeUid, language } = useAuth();
+  const { isAdmin, activeUid, language, privacyMode } = useAuth();
 
   const [sectionTab, setSectionTab] = useState<HistorySectionTab>(() => (isAdmin ? 'all' : 'bills'));
   const [creatorFilter, setCreatorFilter] = useState<CreatorFilter>('all');
@@ -693,7 +694,7 @@ export const BillHistoryPage: React.FC = () => {
                             {translateCustomerName(bill.customerName, language)}{' '}
                             {bill.customerMobile ? (
                               <span className="font-sans font-medium tabular-nums text-[11px] text-[#6D665E] dark:text-slate-400">
-                                · {bill.customerMobile}
+                                · {privacyMode ? maskPhone(bill.customerMobile) : bill.customerMobile}
                               </span>
                             ) : null}
                           </div>
@@ -939,7 +940,9 @@ export const BillHistoryPage: React.FC = () => {
                             {translateCustomerName(bill.customerName, language)}
                           </div>
                           {bill.customerMobile && (
-                            <div className="text-[11px] tabular-nums font-medium text-[#6D665E] dark:text-slate-400">{bill.customerMobile}</div>
+                            <div className="text-[11px] tabular-nums font-medium text-[#6D665E] dark:text-slate-400">
+                              {privacyMode ? maskPhone(bill.customerMobile) : bill.customerMobile}
+                            </div>
                           )}
                         </td>
                         <td className="py-3 px-4 max-w-[220px] truncate text-[#6D665E] dark:text-slate-300 font-medium">
@@ -2041,6 +2044,14 @@ const EditBillModal: React.FC<{
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
                   <div>
                     <label className="text-[10px] font-medium text-[#6D665E] dark:text-slate-400 block mb-0.5">
+                      {tr(language, 'Fixed Price (₹)', 'స్థిర ధర (₹)')}
+                    </label>
+                    <div className="w-full px-2 py-1.5 font-display font-semibold tabular-nums rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#F3EDE5]/70 dark:bg-slate-900/70 text-[#0A2240] dark:text-slate-200">
+                      ₹{fixedPrice.toFixed(2)}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-medium text-[#6D665E] dark:text-slate-400 block mb-0.5">
                       {tr(language, 'Reduce (₹/pc)', 'తగ్గింపు (₹/పీస్)')}
                     </label>
                     <input
@@ -2053,7 +2064,7 @@ const EditBillModal: React.FC<{
                         const r = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value) || 0);
                         const nextRate = Math.max(0, Math.round((fixedPrice - r) * 100) / 100);
                         setItems((prev) =>
-                          prev.map((it, i) => (i === idx ? { ...it, fixedPrice, unitPrice: nextRate } : it))
+                          prev.map((it, i) => (i === idx ? { ...it, fixedPrice, unitPrice: nextRate, discount: 0 } : it))
                         );
                       }}
                       className="w-full px-2 py-1.5 font-display font-semibold tabular-nums rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#15803D] dark:text-emerald-400"
@@ -2072,7 +2083,7 @@ const EditBillModal: React.FC<{
                         setItems((prev) =>
                           prev.map((it, i) =>
                             i === idx
-                              ? { ...it, fixedPrice, unitPrice: Math.max(0, Number(e.target.value) || 0) }
+                              ? { ...it, fixedPrice, unitPrice: Math.max(0, Number(e.target.value) || 0), discount: 0 }
                               : it
                           )
                         )
@@ -2126,53 +2137,8 @@ const EditBillModal: React.FC<{
                       </button>
                     </div>
                   </div>
-                  <div>
-                    <label className="text-[10px] font-medium text-[#6D665E] dark:text-slate-400 block mb-0.5">
-                      {tr(language, 'Direct Disc (₹)', 'నేరుగా డిస్కౌంట్ (₹)')}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={item.discount === 0 ? '' : item.discount}
-                      placeholder="0"
-                      onChange={(e) =>
-                        setItems((prev) =>
-                          prev.map((it, i) =>
-                            i === idx ? { ...it, discount: Math.max(0, Number(e.target.value) || 0) } : it
-                          )
-                        )
-                      }
-                      className="w-full px-2 py-1.5 font-display font-semibold tabular-nums rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#9A4307] dark:text-amber-400"
-                    />
-                  </div>
                 </div>
-                <div className="flex items-center justify-between text-[11px] pt-0.5">
-                  <div>
-                    {reducePerPc > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const discFromFixed = Math.round(reducePerPc * item.quantity * 100) / 100;
-                          setItems((prev) =>
-                            prev.map((it, i) =>
-                              i === idx
-                                ? {
-                                    ...it,
-                                    fixedPrice,
-                                    unitPrice: fixedPrice,
-                                    discount: Math.round(((it.discount || 0) + discFromFixed) * 100) / 100,
-                                  }
-                                : it
-                            )
-                          );
-                        }}
-                        className="px-2 py-0.5 rounded bg-[#E7F6EC] dark:bg-emerald-950/50 border border-[#C5E8D1] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-semibold"
-                      >
-                        {tr(language, 'Apply as Fixed + Disc', 'స్థిర ధర + డిస్కౌంట్‌గా మార్చు')}
-                      </button>
-                    )}
-                  </div>
+                <div className="flex items-center justify-end text-[11px] pt-0.5">
                   <div className="font-mono font-bold text-[#0A2240] dark:text-white tabular-nums">
                     {tr(language, 'Line Total:', 'వరుస మొత్తం:')} ₹{lineNet.toFixed(2)}
                   </div>
@@ -2440,7 +2406,8 @@ const SimpleActionModal: React.FC<{
     try {
       await onSubmit({ amount, method, reason });
     } catch (error) {
-      setErr(error instanceof Error ? error.message : tr(language, 'Action failed.', 'చర్య విఫలమైంది.'));
+      const raw = error instanceof Error ? error.message : '';
+      setErr(raw ? sanitizePublicError(raw) : tr(language, 'Action failed.', 'చర్య విఫలమైంది.'));
     } finally {
       setBusy(false);
     }

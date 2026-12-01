@@ -73,23 +73,75 @@ import {
   UserRole,
 } from '../types/billing';
 
+import { apiFetch } from '../lib/apiClient';
+import { decryptJsonE2E, encryptJsonE2E, isE2EEncryptedPayload } from '../lib/e2eCrypto';
+import { registerOwnerSecurityAlertSink } from '../lib/securityGuard';
+
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
+const encryptedCacheMem = new Map<string, unknown>();
 
 function readCachedJson<T>(key: string): T | null {
+  if (encryptedCacheMem.has(key)) {
+    return encryptedCacheMem.get(key) as T;
+  }
   try {
     const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : null;
+    if (!raw || isE2EEncryptedPayload(raw)) return null;
+    const parsed = JSON.parse(raw) as T;
+    encryptedCacheMem.set(key, parsed);
+    // Migrate legacy plaintext cache entry into AES-256-GCM encrypted storage
+    void encryptJsonE2E(parsed, key)
+      .then((cipher) => {
+        try {
+          localStorage.setItem(key, cipher);
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+async function hydrateEncryptedCacheKey<T>(key: string): Promise<T | null> {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    if (isE2EEncryptedPayload(raw)) {
+      const val = await decryptJsonE2E<T>(raw, key);
+      encryptedCacheMem.set(key, val);
+      return val;
+    }
+    const parsed = JSON.parse(raw) as T;
+    encryptedCacheMem.set(key, parsed);
+    void encryptJsonE2E(parsed, key)
+      .then((cipher) => {
+        try {
+          localStorage.setItem(key, cipher);
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+    return parsed;
   } catch {
     return null;
   }
 }
 
 function writeCachedJson(key: string, val: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(val));
-  } catch {
-    // ignore storage quota errors
-  }
+  encryptedCacheMem.set(key, val);
+  void encryptJsonE2E(val, key)
+    .then((cipher) => {
+      try {
+        localStorage.setItem(key, cipher);
+      } catch {
+        // ignore storage quota errors
+      }
+    })
+    .catch(() => {});
 }
 
 export interface CartItemInput {
@@ -445,6 +497,67 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [userUid, userEmail]
   );
 
+  // Hydrate AES-256-GCM encrypted business/settings/UPI caches on startup
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      hydrateEncryptedCacheKey<Business>(`slp_cached_biz_${businessId}`),
+      hydrateEncryptedCacheKey<BusinessSettings>(`slp_cached_settings_${businessId}`),
+      hydrateEncryptedCacheKey<UpiSetting>(`slp_cached_upi_${businessId}`),
+    ]).then(([biz, settings, upi]) => {
+      if (!active) return;
+      if (biz) setBusiness((prev) => prev || biz);
+      if (settings) setBusinessSettings((prev) => prev || settings);
+      if (upi) setUpiSetting((prev) => prev || upi);
+    });
+    return () => {
+      active = false;
+    };
+  }, [businessId]);
+
+  // Persist security/intrusion warnings to Firestore so the Owner receives immediate real-time alerts
+  useEffect(() => {
+    if (!firebaseUid || !userAccount) {
+      registerOwnerSecurityAlertSink(null);
+      return;
+    }
+    const ownerUidVal = business?.ownerUid || userAccount.ownerUid || firebaseUid;
+    const authUids = Array.from(
+      new Set([ownerUidVal, firebaseUid, ...(business?.authorizedUids || []), ...(userAccount.authorizedUids || [])].filter(Boolean))
+    );
+    const authEmails = Array.from(
+      new Set([BOOT_ADMIN_EMAIL, ...(business?.authorizedEmails || [])].map((e) => e.toLowerCase()).filter(Boolean))
+    );
+
+    registerOwnerSecurityAlertSink(async (event) => {
+      if (!navigator.onLine) return;
+      const notifId = generateSafeId('sec_notif');
+      try {
+        await setDoc(doc(db, 'notifications', notifId), {
+          id: notifId,
+          businessId,
+          ownerUid: ownerUidVal,
+          authorizedUids: authUids,
+          authorizedEmails: authEmails,
+          title: event.title.slice(0, 160),
+          message: event.message.slice(0, 400),
+          type: 'security_alert',
+          relatedRecordType: 'security',
+          relatedRecordId: event.id,
+          creatorName: 'Security Shield',
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Never block UI if security log write fails offline
+      }
+    });
+
+    return () => {
+      registerOwnerSecurityAlertSink(null);
+    };
+  }, [firebaseUid, userAccount, business, businessId]);
+
   const showNotice = useCallback(
     (status: 'offline' | 'syncing' | 'synced', message: string, autoHideMs?: number) => {
       if (status === 'offline') {
@@ -734,10 +847,11 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const activeUserUids = users.filter((u) => u.status === 'active').map((u) => u.uid);
     const mergedUids = [
       ...new Set([
+        ...(ownerUid ? [ownerUid] : []),
+        ...(userUid ? [userUid] : []),
         ...(business?.authorizedUids || []),
         ...(userAccount?.authorizedUids || []),
         ...activeUserUids,
-        ...(ownerUid ? [ownerUid] : []),
       ]),
     ].slice(0, 25);
     const authorizedUids = mergedUids.length ? mergedUids : ownerUid ? [ownerUid] : [];
@@ -752,6 +866,14 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (!actorUser || !userAccount || !business) {
         throw new Error(pickMsg('Authentication and business profile required.', 'లాగిన్ మరియు వ్యాపార ప్రొఫైల్ అవసరం.'));
       }
+      if (navigator.onLine && !firebaseUid) {
+        throw new Error(
+          pickMsg(
+            'Your offline session needs online sign-in. Please sign in once with Username & Password or Google to save bills to the cloud.',
+            'క్లౌడ్‌లో బిల్లులు సేవ్ చేయడానికి దయచేసి ఆన్‌లైన్‌లో ఒకసారి యూజర్‌నేమ్ & పాస్‌వర్డ్ లేదా గూగుల్‌తో సైన్ ఇన్ చేయండి.'
+          )
+        );
+      }
       if (submittedKeysRef.current.has(payload.idempotencyKey)) {
         throw new Error(pickMsg('Duplicate bill submission blocked.', 'డూప్లికేట్ బిల్ సమర్పణ నిలిపివేయబడింది.'));
       }
@@ -764,7 +886,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
         if (navigator.onLine) {
           try {
-            const calcRes = await fetch('/api/bills/calculate', {
+            const calcRes = await apiFetch('/api/bills/calculate', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -813,210 +935,222 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const publicToken = generateSecureToken();
         const verificationBarcode = generateUniqueMixedBarcode();
         const invoiceId = generateSafeId('inv');
-        const creatorName = userAccount.displayName || actorUser.email || 'Staff';
+        const creatorName = (userAccount.displayName || actorUser.email || 'Staff').slice(0, 120);
+        const ownerNotifTitle = !isAdmin
+          ? `New Bill ${''}` // replaced once bill number is resolved
+          : 'New Bill ';
 
-        let createdBillNumber = '';
+        type BatchWriteOp =
+          | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
+          | { type: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown> };
 
-        const runOfflineBatchBill = async () => {
-          const prefix = business.billPrefix || 'SLP';
-          const seq = business.nextBillNumber || 1001;
-          const uniqueSuffix = String(Date.now()).slice(-4);
-          createdBillNumber = `${prefix}-OFF-${seq}-${uniqueSuffix}`;
+        const commitOpsInChunks = async (ops: BatchWriteOp[], useOfflineSupport = true) => {
+          const CHUNK_SIZE = 5;
+          for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+            const chunk = ops.slice(i, i + CHUNK_SIZE);
+            const batch = writeBatch(db);
+            for (const op of chunk) {
+              if (op.type === 'set') batch.set(op.ref, op.data);
+              else batch.update(op.ref, op.data);
+            }
+            if (useOfflineSupport) {
+              await commitWithOfflineSupport(batch.commit());
+            } else {
+              await batch.commit();
+            }
+          }
+        };
 
-          const batch = writeBatch(db);
-          batch.update(doc(db, 'businesses', businessId), {
-            nextBillNumber: increment(1),
-            updatedAt: serverTimestamp(),
-          });
+        const buildPostBillOps = (billNo: string, offlineMode: boolean): BatchWriteOp[] => {
+          const ops: BatchWriteOp[] = [];
 
-          const itemsSummary = payload.items
-            .map((it) => `${it.productName}${it.variantLabel ? ` (${it.variantLabel})` : ''} x${it.quantity}`)
-            .join(', ')
-            .slice(0, 580);
+          if (calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
+            const payId = generateSafeId('pay');
+            ops.push({
+              type: 'set',
+              ref: doc(db, 'payments', payId),
+              data: {
+                id: payId,
+                businessId,
+                ownerUid: accessContext.ownerUid,
+                authorizedUids: accessContext.authorizedUids,
+                authorizedEmails: accessContext.authorizedEmails,
+                billId,
+                billNumber: billNo,
+                customerId: payload.customerId || '',
+                customerName: payload.customerName.trim(),
+                amount: calcData.amountPaid,
+                method: payload.paymentMethod,
+                referenceId: (payload.paymentReference || '').trim(),
+                status: 'completed',
+                type: 'payment',
+                recordedByUid: actorUser.uid,
+                recordedByName: creatorName,
+                notes: `${offlineMode ? 'Offline payment' : 'Initial payment'} for ${billNo}`,
+                createdAt: serverTimestamp(),
+              },
+            });
+          }
 
-          batch.set(doc(db, 'bills', billId), {
-            id: billId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            billNumber: createdBillNumber,
-            verificationBarcode,
-            customerId: payload.customerId || '',
-            customerName: payload.customerName.trim(),
-            customerMobile: (payload.customerMobile || '').trim(),
-            customerAddress: (payload.customerAddress || '').trim(),
-            itemsSummary,
-            itemCount: payload.items.length,
-            subtotal: calcData.subtotal,
-            discountAmount: calcData.discountAmount,
-            taxableAmount: calcData.taxableAmount,
-            gstType: calcData.gstType,
-            cgstAmount: calcData.cgstAmount,
-            sgstAmount: calcData.sgstAmount,
-            igstAmount: calcData.igstAmount,
-            totalTax: calcData.totalTax,
-            labourCharge: calcData.labourCharge,
-            labourRatePerPiece: Math.max(0, Math.round((Number(payload.labourRatePerPiece) || 0) * 100) / 100),
-            autoCharge: calcData.autoCharge,
-            grandTotal: calcData.grandTotal,
-            amountPaid: calcData.amountPaid,
-            pendingBalance: calcData.pendingBalance,
-            paymentMethod: calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid',
-            paymentStatus: calcData.paymentStatus,
-            billStatus: 'active',
-            publicToken,
-            publicLinkRevoked: false,
-            createdByUid: actorUser.uid,
-            createdByName: creatorName,
-            notes: (payload.notes || '').trim(),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
+          ops.push({
+            type: 'set',
+            ref: doc(db, 'invoices', invoiceId),
+            data: {
+              id: invoiceId,
+              businessId,
+              ownerUid: accessContext.ownerUid,
+              authorizedUids: accessContext.authorizedUids,
+              authorizedEmails: accessContext.authorizedEmails,
+              billId,
+              invoiceNumber: billNo,
+              publicToken,
+              revoked: false,
+              customerName: payload.customerName.trim(),
+              grandTotal: calcData.grandTotal,
+              paymentStatus: calcData.paymentStatus,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
           });
 
           for (let i = 0; i < payload.items.length; i++) {
             const rawItem = payload.items[i];
             const calcItem = calcData.items[i];
             const itemId = generateSafeId('bi');
-            batch.set(doc(db, 'billItems', itemId), {
-              id: itemId,
-              billId,
-              businessId,
-              ownerUid: accessContext.ownerUid,
-              authorizedUids: accessContext.authorizedUids,
-              authorizedEmails: accessContext.authorizedEmails,
-              productId: rawItem.productId,
-              productCode: rawItem.productCode || '',
-              productName: rawItem.productName,
-              variantLabel: rawItem.variantLabel || '',
-              barcode: rawItem.barcode || '',
-              imageUrl: rawItem.imageUrl && rawItem.imageUrl.length <= 2000 ? rawItem.imageUrl : '',
-              quantity: calcItem.quantity,
-              unitPrice: calcItem.unitPrice,
-              discount: calcItem.discount,
-              taxRate: calcItem.taxRate,
-              taxAmount: calcItem.taxAmount,
-              lineTotal: calcItem.lineTotal,
-              createdAt: serverTimestamp(),
+            ops.push({
+              type: 'set',
+              ref: doc(db, 'billItems', itemId),
+              data: {
+                id: itemId,
+                billId,
+                businessId,
+                ownerUid: accessContext.ownerUid,
+                authorizedUids: accessContext.authorizedUids,
+                authorizedEmails: accessContext.authorizedEmails,
+                productId: rawItem.productId,
+                productCode: rawItem.productCode || '',
+                productName: rawItem.productName,
+                variantLabel: rawItem.variantLabel || '',
+                barcode: rawItem.barcode || '',
+                imageUrl: rawItem.imageUrl && rawItem.imageUrl.length <= 2000 ? rawItem.imageUrl : '',
+                quantity: calcItem.quantity,
+                unitPrice: calcItem.unitPrice,
+                discount: calcItem.discount,
+                taxRate: calcItem.taxRate,
+                taxAmount: calcItem.taxAmount,
+                lineTotal: calcItem.lineTotal,
+                createdAt: serverTimestamp(),
+              },
             });
 
             const cachedProd = products.find((p) => p.id === rawItem.productId);
             if (cachedProd) {
               const prevStock = Number(cachedProd.stock || 0);
               const nextStock = prevStock - calcItem.quantity;
-              batch.update(doc(db, 'products', rawItem.productId), {
-                stock: increment(-calcItem.quantity),
-                updatedAt: serverTimestamp(),
+              ops.push({
+                type: 'update',
+                ref: doc(db, 'products', rawItem.productId),
+                data: {
+                  stock: increment(-calcItem.quantity),
+                  updatedAt: serverTimestamp(),
+                },
               });
               const invTxId = generateSafeId('itx');
-              batch.set(doc(db, 'inventoryTransactions', invTxId), {
-                id: invTxId,
-                businessId,
-                ownerUid: accessContext.ownerUid,
-                authorizedUids: accessContext.authorizedUids,
-                authorizedEmails: accessContext.authorizedEmails,
-                productId: rawItem.productId,
-                productName: rawItem.productName,
-                type: 'sale',
-                quantityChange: -calcItem.quantity,
-                previousStock: prevStock,
-                newStock: nextStock,
-                billId,
-                billNumber: createdBillNumber,
-                note: `Sold offline via ${createdBillNumber}`,
-                createdByUid: actorUser.uid,
-                createdAt: serverTimestamp(),
+              ops.push({
+                type: 'set',
+                ref: doc(db, 'inventoryTransactions', invTxId),
+                data: {
+                  id: invTxId,
+                  businessId,
+                  ownerUid: accessContext.ownerUid,
+                  authorizedUids: accessContext.authorizedUids,
+                  authorizedEmails: accessContext.authorizedEmails,
+                  productId: rawItem.productId,
+                  productName: rawItem.productName,
+                  type: 'sale',
+                  quantityChange: -calcItem.quantity,
+                  previousStock: prevStock,
+                  newStock: nextStock,
+                  billId,
+                  billNumber: billNo,
+                  note: `${offlineMode ? 'Sold offline via' : 'Sold via'} ${billNo}`,
+                  createdByUid: actorUser.uid,
+                  createdAt: serverTimestamp(),
+                },
               });
+
+              const threshold = Number(cachedProd.lowStockThreshold ?? 10);
+              if (nextStock <= threshold) {
+                const lowNotifId = generateSafeId('notif');
+                ops.push({
+                  type: 'set',
+                  ref: doc(db, 'notifications', lowNotifId),
+                  data: {
+                    id: lowNotifId,
+                    businessId,
+                    ownerUid: accessContext.ownerUid,
+                    authorizedUids: accessContext.authorizedUids,
+                    authorizedEmails: accessContext.authorizedEmails,
+                    title: `Low Stock Alert: ${rawItem.productName}`,
+                    message: `Remaining stock is ${nextStock} ${cachedProd.unit || 'units'} after ${billNo}.`,
+                    type: 'low_stock',
+                    relatedRecordType: 'product',
+                    relatedRecordId: rawItem.productId,
+                    billNumber: billNo,
+                    creatorName,
+                    isRead: false,
+                    createdAt: serverTimestamp(),
+                  },
+                });
+              }
             }
           }
 
-          if (payload.customerId) {
-            batch.update(doc(db, 'customers', payload.customerId), {
-              totalPurchases: increment(calcData.grandTotal),
-              outstandingBalance: increment(calcData.pendingBalance),
-              billCount: increment(1),
-              lastPurchaseAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else if (payload.customerName.trim().toLowerCase() !== 'walk-in customer') {
-            const newCustId = generateSafeId('cust');
-            batch.set(doc(db, 'customers', newCustId), {
-              id: newCustId,
+          const auditId = generateSafeId('aud');
+          ops.push({
+            type: 'set',
+            ref: doc(db, 'auditLogs', auditId),
+            data: {
+              id: auditId,
               businessId,
               ownerUid: accessContext.ownerUid,
               authorizedUids: accessContext.authorizedUids,
               authorizedEmails: accessContext.authorizedEmails,
-              name: payload.customerName.trim(),
-              mobile: (payload.customerMobile || '').trim(),
-              email: '',
-              address: (payload.customerAddress || '').trim(),
-              totalPurchases: calcData.grandTotal,
-              outstandingBalance: calcData.pendingBalance,
-              billCount: 1,
-              lastPurchaseAt: serverTimestamp(),
+              action: 'CREATE_BILL',
+              entityType: 'bill',
+              entityId: billId,
+              summary: `Created ${billNo}${offlineMode ? ' offline' : ''} for ${payload.customerName.trim()} · Total ₹${calcData.grandTotal.toFixed(2)} · Paid ₹${calcData.amountPaid.toFixed(2)}`,
+              actorUid: actorUser.uid,
+              actorEmail: actorUser.email || '',
+              actorName: creatorName,
               createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
-
-          if (calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
-            const payId = generateSafeId('pay');
-            batch.set(doc(db, 'payments', payId), {
-              id: payId,
-              businessId,
-              ownerUid: accessContext.ownerUid,
-              authorizedUids: accessContext.authorizedUids,
-              authorizedEmails: accessContext.authorizedEmails,
-              billId,
-              billNumber: createdBillNumber,
-              customerId: payload.customerId || '',
-              customerName: payload.customerName.trim(),
-              amount: calcData.amountPaid,
-              method: payload.paymentMethod,
-              referenceId: (payload.paymentReference || '').trim(),
-              status: 'completed',
-              type: 'payment',
-              recordedByUid: actorUser.uid,
-              recordedByName: creatorName,
-              notes: `Offline payment for ${createdBillNumber}`,
-              createdAt: serverTimestamp(),
-            });
-          }
-
-          batch.set(doc(db, 'invoices', invoiceId), {
-            id: invoiceId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            billId,
-            invoiceNumber: createdBillNumber,
-            publicToken,
-            revoked: false,
-            customerName: payload.customerName.trim(),
-            grandTotal: calcData.grandTotal,
-            paymentStatus: calcData.paymentStatus,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
+            },
           });
 
+          return ops;
+        };
+
+        let createdBillNumber = '';
+        void ownerNotifTitle;
+
+        const buildPublicInvoicePayload = (billNo: string, bizSource: Business) => {
           const mobileRaw = (payload.customerMobile || '').trim();
           const maskedMobile =
             mobileRaw.length >= 4 ? `${'*'.repeat(Math.max(0, mobileRaw.length - 4))}${mobileRaw.slice(-4)}` : '';
-          batch.set(doc(db, 'publicInvoices', publicToken), {
+          return {
             token: publicToken,
             billId,
             businessId,
             ownerUid: accessContext.ownerUid,
             revoked: false,
-            invoiceNumber: createdBillNumber,
+            invoiceNumber: billNo,
             verificationBarcode,
             issuedAtIso: new Date().toISOString(),
-            businessName: business.name,
-            businessPhone: business.phone || '',
-            businessAddress: business.address || '',
-            businessGstin: business.gstin || '',
-            businessLogoUrl: business.logoUrl || '',
+            businessName: bizSource.name,
+            businessPhone: bizSource.phone || '',
+            businessAddress: bizSource.address || '',
+            businessGstin: bizSource.gstin || '',
+            businessLogoUrl: bizSource.logoUrl || '',
             customerName: payload.customerName.trim(),
             customerPhoneMasked: maskedMobile,
             customerAddress: (payload.customerAddress || '').trim(),
@@ -1052,98 +1186,24 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             paymentMethod: calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid',
             paymentStatus: calcData.paymentStatus,
             upiId: upiSetting?.upiId || '',
-            upiName: upiSetting?.accountHolderName || business.name,
+            upiName: upiSetting?.accountHolderName || bizSource.name,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
-          });
-
-          const notifId = generateSafeId('notif');
-          batch.set(doc(db, 'notifications', notifId), {
-            id: notifId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            title: `New Bill ${createdBillNumber}`,
-            message: `${creatorName} billed ${payload.customerName.trim()} for ₹${calcData.grandTotal.toFixed(2)} (${calcData.paymentStatus}).`,
-            type: 'bill',
-            relatedRecordType: 'bill',
-            relatedRecordId: billId,
-            billNumber: createdBillNumber,
-            amount: calcData.grandTotal,
-            customerName: payload.customerName.trim(),
-            creatorName,
-            isRead: false,
-            createdAt: serverTimestamp(),
-          });
-
-          const auditId = generateSafeId('aud');
-          batch.set(doc(db, 'auditLogs', auditId), {
-            id: auditId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            action: 'CREATE_BILL',
-            entityType: 'bill',
-            entityId: billId,
-            summary: `Created ${createdBillNumber} offline for ${payload.customerName.trim()} · Total ₹${calcData.grandTotal.toFixed(2)}`,
-            actorUid: actorUser.uid,
-            actorEmail: actorUser.email || '',
-            actorName: creatorName,
-            createdAt: serverTimestamp(),
-          });
-
-          await commitWithOfflineSupport(batch.commit());
+          };
         };
 
-        if (!navigator.onLine) {
-          await runOfflineBatchBill();
-          setSyncState('offline');
-          showNotice(
-            'offline',
-            pickMsg(
-              `Bill ${createdBillNumber} saved offline · Will sync to cloud`,
-              `బిల్ ${createdBillNumber} ఆఫ్‌లైన్‌లో సేవ్ అయింది · క్లౌడ్‌కు సింక్ అవుతుంది`
-            )
-          );
-        } else {
-          try {
-            await runTransaction(db, async (tx) => {
-          const bizRef = doc(db, 'businesses', businessId);
-          const bizSnap = await tx.get(bizRef);
-          if (!bizSnap.exists()) throw new Error(pickMsg('Central business document not found.', 'ప్రధాన వ్యాపార వివరాలు కనుగొనబడలేదు.'));
-          const bizData = bizSnap.data() as Business;
-
-          const seq = bizData.nextBillNumber || 1001;
-          const prefix = bizData.billPrefix || 'SLP';
-          createdBillNumber = `${prefix}-${seq}`;
-
-          // Read all involved product docs before writes (Firestore transaction rule)
-          const prodRefs = payload.items.map((item) => doc(db, 'products', item.productId));
-          const prodSnaps = await Promise.all(prodRefs.map((ref) => tx.get(ref)));
-
-          let customerRef = payload.customerId ? doc(db, 'customers', payload.customerId) : null;
-          let customerSnap = customerRef ? await tx.get(customerRef) : null;
-
-          // Increment bill counter
-          tx.update(bizRef, {
-            nextBillNumber: seq + 1,
-            updatedAt: serverTimestamp(),
-          });
-
+        const buildBillDocPayload = (billNo: string) => {
           const itemsSummary = payload.items
             .map((it) => `${it.productName}${it.variantLabel ? ` (${it.variantLabel})` : ''} x${it.quantity}`)
             .join(', ')
             .slice(0, 580);
-
-          const billDoc: Record<string, unknown> = {
+          return {
             id: billId,
             businessId,
             ownerUid: accessContext.ownerUid,
             authorizedUids: accessContext.authorizedUids,
             authorizedEmails: accessContext.authorizedEmails,
-            billNumber: createdBillNumber,
+            billNumber: billNo,
             verificationBarcode,
             customerId: payload.customerId || '',
             customerName: payload.customerName.trim(),
@@ -1176,256 +1236,173 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+        };
 
-          tx.set(doc(db, 'bills', billId), billDoc);
+        const buildBillNotifPayload = (billNo: string) => ({
+          id: generateSafeId('notif'),
+          businessId,
+          ownerUid: accessContext.ownerUid,
+          authorizedUids: accessContext.authorizedUids,
+          authorizedEmails: accessContext.authorizedEmails,
+          title: (!isAdmin ? `New Bill ${billNo} · ${creatorName}` : `New Bill ${billNo}`).slice(0, 160),
+          message: `${creatorName} billed ${payload.customerName.trim()} for ₹${calcData.grandTotal.toFixed(2)} (${calcData.paymentStatus}).`.slice(0, 400),
+          type: 'bill',
+          relatedRecordType: 'bill',
+          relatedRecordId: billId,
+          billNumber: billNo,
+          amount: calcData.grandTotal,
+          customerName: payload.customerName.trim(),
+          creatorName,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
 
-          // Line items + inventory deduction
-          for (let i = 0; i < payload.items.length; i++) {
-            const rawItem = payload.items[i];
-            const calcItem = calcData.items[i];
-            const itemId = generateSafeId('bi');
-            tx.set(doc(db, 'billItems', itemId), {
-              id: itemId,
-              billId,
-              businessId,
-              ownerUid: accessContext.ownerUid,
-              authorizedUids: accessContext.authorizedUids,
-              authorizedEmails: accessContext.authorizedEmails,
-              productId: rawItem.productId,
-              productCode: rawItem.productCode || '',
-              productName: rawItem.productName,
-              variantLabel: rawItem.variantLabel || '',
-              barcode: rawItem.barcode || '',
-              imageUrl: (rawItem.imageUrl && rawItem.imageUrl.length <= 2000 ? rawItem.imageUrl : ''),
-              quantity: calcItem.quantity,
-              unitPrice: calcItem.unitPrice,
-              discount: calcItem.discount,
-              taxRate: calcItem.taxRate,
-              taxAmount: calcItem.taxAmount,
-              lineTotal: calcItem.lineTotal,
-              createdAt: serverTimestamp(),
-            });
+        const runOfflineBatchBill = async () => {
+          const prefix = business.billPrefix || 'SLP';
+          const seq = business.nextBillNumber || 1001;
+          const uniqueSuffix = String(Date.now()).slice(-4);
+          createdBillNumber = `${prefix}-OFF-${seq}-${uniqueSuffix}`;
 
-            const prodSnap = prodSnaps[i];
-            if (prodSnap.exists()) {
-              const pData = prodSnap.data() as Product;
-              const prevStock = Number(pData.stock || 0);
-              const nextStock = prevStock - calcItem.quantity;
-              tx.update(prodRefs[i], {
-                stock: nextStock,
+          const coreOps: BatchWriteOp[] = [
+            {
+              type: 'update',
+              ref: doc(db, 'businesses', businessId),
+              data: {
+                nextBillNumber: increment(1),
                 updatedAt: serverTimestamp(),
-              });
+              },
+            },
+            {
+              type: 'set',
+              ref: doc(db, 'bills', billId),
+              data: buildBillDocPayload(createdBillNumber),
+            },
+            {
+              type: 'set',
+              ref: doc(db, 'publicInvoices', publicToken),
+              data: buildPublicInvoicePayload(createdBillNumber, business),
+            },
+          ];
 
-              const invTxId = generateSafeId('itx');
-              tx.set(doc(db, 'inventoryTransactions', invTxId), {
-                id: invTxId,
+          const notifData = buildBillNotifPayload(createdBillNumber);
+          coreOps.push({
+            type: 'set',
+            ref: doc(db, 'notifications', notifData.id),
+            data: notifData,
+          });
+
+          if (payload.customerId) {
+            coreOps.push({
+              type: 'update',
+              ref: doc(db, 'customers', payload.customerId),
+              data: {
+                totalPurchases: increment(calcData.grandTotal),
+                outstandingBalance: increment(calcData.pendingBalance),
+                billCount: increment(1),
+                lastPurchaseAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          } else if (payload.customerName.trim().toLowerCase() !== 'walk-in customer') {
+            const newCustId = generateSafeId('cust');
+            coreOps.push({
+              type: 'set',
+              ref: doc(db, 'customers', newCustId),
+              data: {
+                id: newCustId,
                 businessId,
                 ownerUid: accessContext.ownerUid,
                 authorizedUids: accessContext.authorizedUids,
                 authorizedEmails: accessContext.authorizedEmails,
-                productId: rawItem.productId,
-                productName: rawItem.productName,
-                type: 'sale',
-                quantityChange: -calcItem.quantity,
-                previousStock: prevStock,
-                newStock: nextStock,
-                billId,
-                billNumber: createdBillNumber,
-                note: `Sold via ${createdBillNumber}`,
-                createdByUid: actorUser.uid,
+                name: payload.customerName.trim(),
+                mobile: (payload.customerMobile || '').trim(),
+                email: '',
+                address: (payload.customerAddress || '').trim(),
+                totalPurchases: calcData.grandTotal,
+                outstandingBalance: calcData.pendingBalance,
+                billCount: 1,
+                lastPurchaseAt: serverTimestamp(),
                 createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          }
+
+          await commitOpsInChunks([...coreOps, ...buildPostBillOps(createdBillNumber, true)], true);
+        };
+
+        if (!navigator.onLine) {
+          await runOfflineBatchBill();
+          setSyncState('offline');
+          showNotice(
+            'offline',
+            pickMsg(
+              `Bill ${createdBillNumber} saved offline · Will sync to cloud`,
+              `బిల్ ${createdBillNumber} ఆఫ్‌లైన్‌లో సేవ్ అయింది · క్లౌడ్‌కు సింక్ అవుతుంది`
+            )
+          );
+        } else {
+          try {
+            // Keep transaction compact (<=5 writes, <=2 reads) so staff bills never exceed Firestore's 20-lookup rule limit
+            await runTransaction(db, async (tx) => {
+              const bizRef = doc(db, 'businesses', businessId);
+              const bizSnap = await tx.get(bizRef);
+              if (!bizSnap.exists()) {
+                throw new Error(pickMsg('Central business document not found.', 'ప్రధాన వ్యాపార వివరాలు కనుగొనబడలేదు.'));
+              }
+              const bizData = bizSnap.data() as Business;
+
+              const seq = Math.trunc(Number(bizData.nextBillNumber || 1001));
+              const prefix = bizData.billPrefix || 'SLP';
+              createdBillNumber = `${prefix}-${seq}`;
+
+              const customerRef = payload.customerId ? doc(db, 'customers', payload.customerId) : null;
+              const customerSnap = customerRef ? await tx.get(customerRef) : null;
+
+              tx.update(bizRef, {
+                nextBillNumber: seq + 1,
+                updatedAt: serverTimestamp(),
               });
 
-              const threshold = Number(pData.lowStockThreshold ?? 10);
-              if (nextStock <= threshold) {
-                const lowNotifId = generateSafeId('notif');
-                tx.set(doc(db, 'notifications', lowNotifId), {
-                  id: lowNotifId,
+              tx.set(doc(db, 'bills', billId), buildBillDocPayload(createdBillNumber));
+              tx.set(doc(db, 'publicInvoices', publicToken), buildPublicInvoicePayload(createdBillNumber, bizData));
+
+              const notifData = buildBillNotifPayload(createdBillNumber);
+              tx.set(doc(db, 'notifications', notifData.id), notifData);
+
+              if (customerRef && customerSnap?.exists()) {
+                const cData = customerSnap.data() as Customer;
+                tx.update(customerRef, {
+                  totalPurchases: Math.round(((cData.totalPurchases || 0) + calcData.grandTotal) * 100) / 100,
+                  outstandingBalance: Math.round(((cData.outstandingBalance || 0) + calcData.pendingBalance) * 100) / 100,
+                  billCount: Math.trunc(Number(cData.billCount || 0)) + 1,
+                  lastPurchaseAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+              } else if (payload.customerName.trim().toLowerCase() !== 'walk-in customer') {
+                const newCustId = generateSafeId('cust');
+                tx.set(doc(db, 'customers', newCustId), {
+                  id: newCustId,
                   businessId,
                   ownerUid: accessContext.ownerUid,
                   authorizedUids: accessContext.authorizedUids,
                   authorizedEmails: accessContext.authorizedEmails,
-                  title: `Low Stock Alert: ${rawItem.productName}`,
-                  message: `Remaining stock is ${nextStock} ${pData.unit || 'units'} after ${createdBillNumber}.`,
-                  type: 'low_stock',
-                  relatedRecordType: 'product',
-                  relatedRecordId: rawItem.productId,
-                  billNumber: createdBillNumber,
-                  creatorName,
-                  isRead: false,
+                  name: payload.customerName.trim(),
+                  mobile: (payload.customerMobile || '').trim(),
+                  email: '',
+                  address: (payload.customerAddress || '').trim(),
+                  totalPurchases: calcData.grandTotal,
+                  outstandingBalance: calcData.pendingBalance,
+                  billCount: 1,
+                  lastPurchaseAt: serverTimestamp(),
                   createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
                 });
               }
-            }
-          }
-
-          // Customer ledger update or auto-create if name given
-          if (customerRef && customerSnap?.exists()) {
-            const cData = customerSnap.data() as Customer;
-            tx.update(customerRef, {
-              totalPurchases: Math.round(((cData.totalPurchases || 0) + calcData.grandTotal) * 100) / 100,
-              outstandingBalance: Math.round(((cData.outstandingBalance || 0) + calcData.pendingBalance) * 100) / 100,
-              billCount: (cData.billCount || 0) + 1,
-              lastPurchaseAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
             });
-          } else if (payload.customerName.trim().toLowerCase() !== 'walk-in customer') {
-            const newCustId = generateSafeId('cust');
-            tx.set(doc(db, 'customers', newCustId), {
-              id: newCustId,
-              businessId,
-              ownerUid: accessContext.ownerUid,
-              authorizedUids: accessContext.authorizedUids,
-              authorizedEmails: accessContext.authorizedEmails,
-              name: payload.customerName.trim(),
-              mobile: (payload.customerMobile || '').trim(),
-              email: '',
-              address: (payload.customerAddress || '').trim(),
-              totalPurchases: calcData.grandTotal,
-              outstandingBalance: calcData.pendingBalance,
-              billCount: 1,
-              lastPurchaseAt: serverTimestamp(),
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          }
 
-          // Payment record (strictly required before marking paid/partial)
-          if (calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
-            const payId = generateSafeId('pay');
-            tx.set(doc(db, 'payments', payId), {
-              id: payId,
-              businessId,
-              ownerUid: accessContext.ownerUid,
-              authorizedUids: accessContext.authorizedUids,
-              authorizedEmails: accessContext.authorizedEmails,
-              billId,
-              billNumber: createdBillNumber,
-              customerId: payload.customerId || '',
-              customerName: payload.customerName.trim(),
-              amount: calcData.amountPaid,
-              method: payload.paymentMethod,
-              referenceId: (payload.paymentReference || '').trim(),
-              status: 'completed',
-              type: 'payment',
-              recordedByUid: actorUser.uid,
-              recordedByName: creatorName,
-              notes: `Initial payment for ${createdBillNumber}`,
-              createdAt: serverTimestamp(),
-            });
-          }
-
-          // Internal Invoice record
-          tx.set(doc(db, 'invoices', invoiceId), {
-            id: invoiceId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            billId,
-            invoiceNumber: createdBillNumber,
-            publicToken,
-            revoked: false,
-            customerName: payload.customerName.trim(),
-            grandTotal: calcData.grandTotal,
-            paymentStatus: calcData.paymentStatus,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          // Public Token-Gated Invoice View
-          const mobileRaw = (payload.customerMobile || '').trim();
-          const maskedMobile = mobileRaw.length >= 4 ? `${'*'.repeat(Math.max(0, mobileRaw.length - 4))}${mobileRaw.slice(-4)}` : '';
-          tx.set(doc(db, 'publicInvoices', publicToken), {
-            token: publicToken,
-            billId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            revoked: false,
-            invoiceNumber: createdBillNumber,
-            verificationBarcode,
-            issuedAtIso: new Date().toISOString(),
-            businessName: bizData.name,
-            businessPhone: bizData.phone || '',
-            businessAddress: bizData.address || '',
-            businessGstin: bizData.gstin || '',
-            businessLogoUrl: bizData.logoUrl || '',
-            customerName: payload.customerName.trim(),
-            customerPhoneMasked: maskedMobile,
-            customerAddress: (payload.customerAddress || '').trim(),
-            itemsSummary: payload.items
-              .map((it, idx) => `${it.productName}${it.variantLabel ? ` (${it.variantLabel})` : ''} | ${it.quantity} x ₹${it.unitPrice.toFixed(2)} = ₹${calcData.items[idx].lineTotal.toFixed(2)}`)
-              .join('\n')
-              .slice(0, 1450),
-            itemsJson: JSON.stringify(
-              payload.items.map((it, idx) => ({
-                n: it.productName.slice(0, 100),
-                v: (it.variantLabel || '').slice(0, 40),
-                q: it.quantity,
-                p: it.unitPrice,
-                t: calcData.items[idx].lineTotal,
-                img: it.imageUrl && it.imageUrl.length <= 500 && !it.imageUrl.startsWith('data:') ? it.imageUrl : '',
-              }))
-            ).slice(0, 7900),
-            subtotal: calcData.subtotal,
-            discountAmount: calcData.discountAmount,
-            cgstAmount: calcData.cgstAmount,
-            sgstAmount: calcData.sgstAmount,
-            igstAmount: calcData.igstAmount,
-            totalTax: calcData.totalTax,
-            labourCharge: calcData.labourCharge,
-            labourRatePerPiece: Math.max(0, Math.round((Number(payload.labourRatePerPiece) || 0) * 100) / 100),
-            autoCharge: calcData.autoCharge,
-            grandTotal: calcData.grandTotal,
-            amountPaid: calcData.amountPaid,
-            pendingBalance: calcData.pendingBalance,
-            paymentMethod: calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid',
-            paymentStatus: calcData.paymentStatus,
-            upiId: upiSetting?.upiId || '',
-            upiName: upiSetting?.accountHolderName || bizData.name,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-
-          // Notification
-          const notifId = generateSafeId('notif');
-          tx.set(doc(db, 'notifications', notifId), {
-            id: notifId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            title: `New Bill ${createdBillNumber}`,
-            message: `${creatorName} billed ${payload.customerName.trim()} for ₹${calcData.grandTotal.toFixed(2)} (${calcData.paymentStatus}).`,
-            type: 'bill',
-            relatedRecordType: 'bill',
-            relatedRecordId: billId,
-            billNumber: createdBillNumber,
-            amount: calcData.grandTotal,
-            customerName: payload.customerName.trim(),
-            creatorName,
-            isRead: false,
-            createdAt: serverTimestamp(),
-          });
-
-          // Audit Log
-          const auditId = generateSafeId('aud');
-          tx.set(doc(db, 'auditLogs', auditId), {
-            id: auditId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            action: 'CREATE_BILL',
-            entityType: 'bill',
-            entityId: billId,
-            summary: `Created ${createdBillNumber} for ${payload.customerName.trim()} · Total ₹${calcData.grandTotal.toFixed(2)} · Paid ₹${calcData.amountPaid.toFixed(2)}`,
-            actorUid: actorUser.uid,
-            actorEmail: actorUser.email || '',
-            actorName: creatorName,
-            createdAt: serverTimestamp(),
-          });
-        });
+            // Commit line items, stock deductions, payment, invoice, low-stock alerts, and audit log in <=5-write batches
+            await commitOpsInChunks(buildPostBillOps(createdBillNumber, false), true);
 
             setSyncState('saved');
             setLastSyncedAt(new Date());
@@ -1491,7 +1468,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         throw err;
       }
     },
-    [actorUser, userAccount, business, businessId, accessContext, upiSetting, products, showNotice]
+    [actorUser, firebaseUid, userAccount, business, businessId, accessContext, upiSetting, products, showNotice, isAdmin, pickMsg]
   );
 
   const recordPaymentAtomic = useCallback(
@@ -1997,7 +1974,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       let calcData: ReturnType<typeof calculateBillTotalsLocal>;
       if (navigator.onLine) {
         try {
-          const calcRes = await fetch('/api/bills/calculate', {
+          const calcRes = await apiFetch('/api/bills/calculate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

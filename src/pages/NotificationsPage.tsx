@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Bell,
@@ -10,6 +10,7 @@ import {
   MessageSquare,
   Pencil,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   UserCheck,
   UserPlus,
@@ -17,6 +18,8 @@ import {
 } from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
+import { apiFetch } from '../lib/apiClient';
+import { maskPhone } from '../lib/e2eCrypto';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
 import { ApprovalRequest, NavPageId } from '../types/billing';
@@ -35,10 +38,29 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
     markAllNotificationsRead,
     reviewApprovalRequest,
   } = useBillingData();
-  const { language, isAdmin } = useAuth();
+  const { language, isAdmin, privacyMode } = useAuth();
   const [tab, setTab] = useState<'alerts' | 'messages'>('alerts');
   const [reviewBusyId, setReviewBusyId] = useState<string | null>(null);
   const [reviewFeedback, setReviewFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [serverSecurityAlerts, setServerSecurityAlerts] = useState<
+    Array<{ id: string; kind: string; severity: string; summary: string; path: string; timestamp: number }>
+  >([]);
+
+  useEffect(() => {
+    if (!isAdmin || !navigator.onLine) return;
+    let active = true;
+    void apiFetch('/api/security/alerts')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { alerts?: Array<{ id: string; kind: string; severity: string; summary: string; path: string; timestamp: number }> } | null) => {
+        if (active && Array.isArray(data?.alerts)) {
+          setServerSecurityAlerts(data.alerts);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAdmin]);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const pendingApprovals = approvalRequests.filter((r) => r.status === 'pending');
@@ -80,6 +102,7 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
   };
 
   const renderIcon = (type: string) => {
+    if (type === 'security_alert') return <ShieldAlert className="w-4 h-4 text-[#C23B2B]" />;
     if (type === 'low_stock') return <AlertTriangle className="w-4 h-4 text-amber-500" />;
     if (type === 'payment' || type === 'refund') return <CreditCard className="w-4 h-4 text-[#15803D]" />;
     if (type === 'customer') return <UserPlus className="w-4 h-4 text-[#9A4307]" />;
@@ -151,6 +174,37 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
 
       {tab === 'alerts' ? (
         <div className="space-y-4">
+          {isAdmin && serverSecurityAlerts.length > 0 && (
+            <div className="rounded-xl bg-white border-2 border-[#C23B2B]/60 overflow-hidden shadow-sm">
+              <div className="px-4 py-3 bg-[#FCE8E6] border-b border-[#F5C6C0] flex items-center justify-between">
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[#9B1C1C]">
+                  <ShieldAlert className="w-4 h-4 text-[#C23B2B]" />
+                  <span>
+                    {tr(language, 'Blocked Security & Intrusion Warnings', 'నిరోధించబడిన భద్రతా & హ్యాకింగ్ హెచ్చరికలు')} ({serverSecurityAlerts.length})
+                  </span>
+                </div>
+              </div>
+              <div className="divide-y divide-[#F5C6C0]/60">
+                {serverSecurityAlerts.slice(0, 8).map((sec) => (
+                  <div key={sec.id} className="px-4 py-3 flex items-start justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#9B1C1C] uppercase tracking-wide text-[10px]">
+                        {sec.kind.replace(/_/g, ' ')} · {sec.severity}
+                      </div>
+                      <div className="text-[#2D3138] mt-0.5">{sec.summary}</div>
+                      <div className="text-[11px] text-[#8A8279] mt-0.5">
+                        {formatAppDate(new Date(sec.timestamp), language, true)}
+                      </div>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-[#FCE8E6] text-[#C23B2B] font-bold text-[10px] shrink-0">
+                      {tr(language, 'Blocked', 'నిరోధించబడింది')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {isAdmin && (pendingApprovals.length > 0 || reviewFeedback) && (
             <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#F0D9B5] dark:border-amber-900/60 overflow-hidden shadow-sm">
               <div className="px-4 py-3 bg-[#FDF3DF] dark:bg-amber-950/40 border-b border-[#F0D9B5] dark:border-amber-900/60 flex items-center justify-between">
@@ -268,7 +322,11 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                 key={n.id}
                 onClick={() => handleNotificationClick(n.id, n.type)}
                 className={`w-full text-left p-4 flex items-start justify-between gap-4 transition hover:bg-[#FAF8F5] dark:hover:bg-slate-800/40 ${
-                  !n.isRead ? 'bg-[#0A2240]/5' : ''
+                  n.type === 'security_alert'
+                    ? 'bg-[#FCE8E6]/60'
+                    : !n.isRead
+                      ? 'bg-[#0A2240]/5'
+                      : ''
                 }`}
               >
                 <div className="flex items-start gap-3">
@@ -324,7 +382,9 @@ export const NotificationsPage: React.FC<NotificationsPageProps> = ({ onNavigate
                   </td>
                   <td className="py-3 px-4 uppercase font-semibold">{translateStatus(log.channel, language)}</td>
                   <td className="py-3 px-4 font-mono text-[#9A4307]">{log.billNumber}</td>
-                  <td className="py-3 px-4 font-mono">{log.recipientMobile}</td>
+                  <td className="py-3 px-4 font-mono">
+                    {privacyMode ? maskPhone(log.recipientMobile) : log.recipientMobile}
+                  </td>
                   <td className="py-3 px-4 font-semibold uppercase text-[11px]">
                     <span
                       className={

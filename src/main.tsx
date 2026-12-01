@@ -5,15 +5,19 @@ import App from './App.tsx';
 import './index.css';
 
 if ('serviceWorker' in navigator) {
-  registerSW({
-    immediate: true,
-    onNeedRefresh() {
-      // Do not force-reload active billing sessions; new assets apply on next app open.
-    },
-    onOfflineReady() {
-      // Offline app shell cached silently in background.
-    },
-  });
+  try {
+    registerSW({
+      immediate: true,
+      onNeedRefresh() {
+        // Do not force-reload active billing sessions; new assets apply on next app open.
+      },
+      onOfflineReady() {
+        // Offline app shell cached silently in background.
+      },
+    });
+  } catch {
+    // Ignore service worker registration errors in restricted iframe/webview contexts.
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

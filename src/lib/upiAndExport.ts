@@ -6,7 +6,7 @@ import * as XLSX from 'xlsx';
 import { Bill, BillItem, Business, BusinessSettings, Language, Product, UpiSetting } from '../types/billing';
 import { formatTimestamp } from './firebase';
 import { drawCode128OnCanvas, generateShareableBillImage, getBillVerificationBarcode } from './barcodeAndBillImage';
-import { resolveBusinessLogoUrl } from './seedData';
+import { resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './seedData';
 import {
   formatAppDate,
   translateAddress,
@@ -149,8 +149,8 @@ export async function generateA4InvoicePdf(params: {
     return doc;
   }
 
-  // Centered paper background logo watermark
-  const wmLogoUrl = await loadFadedWatermarkDataUrl(resolveBusinessLogoUrl(business.logoUrl), false, 0.12);
+  // Centered paper background logo watermark (box-free transparent)
+  const wmLogoUrl = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl), false, 0.12);
   if (wmLogoUrl) {
     doc.addImage(wmLogoUrl, 'PNG', 55, 108, 100, 100);
   }
@@ -337,14 +337,13 @@ export async function loadFadedWatermarkDataUrl(
       img.onerror = () => reject(new Error('Watermark logo load failed'));
       img.src = src;
     });
-    const size = 240;
+    const size = 280;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, size, size);
+    ctx.clearRect(0, 0, size, size);
     ctx.save();
     ctx.globalAlpha = alpha;
     if (monochrome) {
@@ -352,6 +351,19 @@ export async function loadFadedWatermarkDataUrl(
     }
     ctx.drawImage(img, 0, 0, size, size);
     ctx.restore();
+    // Ensure pure-white background pixels remain fully transparent (no box on print/PDF)
+    try {
+      const imgData = ctx.getImageData(0, 0, size, size);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] > 0 && d[i] > 246 && d[i + 1] > 246 && d[i + 2] > 246) {
+          d[i + 3] = 0;
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } catch {
+      // ignore cross-origin pixel read restriction
+    }
     return canvas.toDataURL('image/png');
   } catch {
     return null;
@@ -583,7 +595,7 @@ async function renderTeluguThermalReceiptCanvas(params: {
   if (fCtx) {
     fCtx.fillStyle = '#FFFFFF';
     fCtx.fillRect(0, 0, finalCanvas.width, finalCanvas.height);
-    const wmData = await loadFadedWatermarkDataUrl(resolveBusinessLogoUrl(business.logoUrl), true, 0.14);
+    const wmData = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl), true, 0.14);
     if (wmData) {
       const wmImg = new Image();
       wmImg.src = wmData;
@@ -671,7 +683,7 @@ export async function generateThermalReceiptPdf(params: {
     format: [widthMm, estHeight],
   });
 
-  const thermalWm = await loadFadedWatermarkDataUrl(resolvedLogoUrl, true, 0.14);
+  const thermalWm = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl), true, 0.14);
   let y = 7;
   const centerX = widthMm / 2;
   if (thermalWm) {

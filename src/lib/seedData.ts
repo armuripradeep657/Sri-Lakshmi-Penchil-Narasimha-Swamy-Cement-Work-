@@ -4,13 +4,30 @@ import { ProductVariant } from '../types/billing';
 
 export const DEFAULT_BUSINESS_ID = 'slp_main';
 export const LEGACY_DEFAULT_BUSINESS_LOGO = '/assets/aistudio/Screenshot_2026-11-19-20-18-11-98_0982bb9e9580655b32fc37322556fc15_366049ad.jpg';
-export const DEFAULT_BUSINESS_LOGO = '/app-logo-hd.png';
+export const DEFAULT_BUSINESS_LOGO = '/app-logo-hd.png?v=5';
+export const DEFAULT_WATERMARK_LOGO = '/app-logo-watermark.png?v=5';
 export const BOOT_ADMIN_EMAIL = 'armuripradeepkumar@gmail.com';
 
 export function resolveBusinessLogoUrl(logoUrl?: string | null): string {
   const trimmed = (logoUrl || '').trim();
-  if (!trimmed || trimmed === LEGACY_DEFAULT_BUSINESS_LOGO) {
+  if (
+    !trimmed ||
+    trimmed === LEGACY_DEFAULT_BUSINESS_LOGO ||
+    /^\/app-logo-(?:hd|watermark)\.png(?:\?.*)?$/i.test(trimmed)
+  ) {
     return DEFAULT_BUSINESS_LOGO;
+  }
+  return trimmed;
+}
+
+export function resolveWatermarkLogoUrl(logoUrl?: string | null): string {
+  const trimmed = (logoUrl || '').trim();
+  if (
+    !trimmed ||
+    trimmed === LEGACY_DEFAULT_BUSINESS_LOGO ||
+    /^\/app-logo-(?:hd|watermark)\.png(?:\?.*)?$/i.test(trimmed)
+  ) {
+    return DEFAULT_WATERMARK_LOGO;
   }
   return trimmed;
 }

@@ -6,19 +6,24 @@
     --font-display: 'Plus Jakarta Sans', 'DM Sans', 'Noto Sans Telugu', system-ui, -apple-system, sans-serif;
     --font-sans: 'Plus Jakarta Sans', 'DM Sans', 'Noto Sans Telugu', system-ui, -apple-system, sans-serif;
     --font-mono: 'Plus Jakarta Sans', 'DM Sans', 'Noto Sans Telugu', ui-sans-serif, system-ui, sans-serif;
-    --slp-navy-deep: #0A2240;
-    --slp-terracotta: #9A4307;
-    --slp-terracotta-warm: #B45309;
-    --slp-cream-bg: #FAF8F5;
-    --slp-sand-bg: #F3EDE5;
-    --slp-sand-border: #E5DDD3;
-    --slp-stone-muted: #6D665E;
+    --slp-indigo-night: #07162B;
+    --slp-navy-deep: #0B1F3A;
+    --slp-peacock-teal: #0F4C5C;
+    --slp-emerald-teal: #115E59;
+    --slp-terracotta: #B45309;
+    --slp-copper-gold: #C86D1F;
+    --slp-marigold: #E59A3B;
+    --slp-cream-bg: #F8F7F4;
+    --slp-sand-bg: #EFEAE0;
+    --slp-sand-border: #E2DBD0;
+    --slp-stone-muted: #5C6470;
   }
 
   html {
     scroll-behavior: smooth;
     font-family: var(--font-sans);
-    color: #0A2240;
+    color: #0B1F3A;
+    background-color: #F8F7F4;
     overscroll-behavior-y: contain;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
@@ -82,12 +87,103 @@
   }
 }
 
+@keyframes slp-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes slp-orbit-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes slp-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes slp-sheen {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.45;
+  }
+  55% {
+    transform: translateX(180%) skewX(-18deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translateX(180%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes slp-shake {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-7px);
+  }
+  40% {
+    transform: translateX(7px);
+  }
+  60% {
+    transform: translateX(-5px);
+  }
+  80% {
+    transform: translateX(4px);
+  }
+}
+
 @keyframes slp-shimmer {
   0% {
     background-position: -200% 0;
   }
   100% {
     background-position: 200% 0;
+  }
+}
+
+@keyframes slp-gold-dust {
+  0% {
+    transform: translate3d(0, 18px, 0) scale(0.4);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  80% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(var(--dust-dx, 10px), -90px, 0) scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes slp-halo-glow {
+  0%, 100% {
+    transform: scale(0.96);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 0.92;
   }
 }
 
@@ -103,6 +199,38 @@
   animation: slp-logo-breathe 6s ease-in-out infinite;
 }
 
+.animate-slp-orbit {
+  animation: slp-orbit 22s linear infinite;
+}
+
+.animate-slp-orbit-reverse {
+  animation: slp-orbit-reverse 28s linear infinite;
+}
+
+.animate-slp-float {
+  animation: slp-float 5.2s ease-in-out infinite;
+}
+
+.animate-slp-sheen {
+  animation: slp-sheen 4.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-slp-shake {
+  animation: slp-shake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.animate-slp-gold-dust {
+  animation: slp-gold-dust var(--dust-dur, 4.8s) ease-in-out var(--dust-delay, 0s) infinite;
+}
+
+.animate-slp-halo {
+  animation: slp-halo-glow 3.6s ease-in-out infinite;
+}
+
+.font-regal {
+  font-family: 'Cinzel', Georgia, serif;
+}
+
 .slp-card-lift {
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.2s ease, border-color 0.2s ease;
 }
@@ -112,7 +240,7 @@
 }
 
 .slp-shimmer {
-  background: linear-gradient(90deg, rgba(229, 221, 211, 0.45) 25%, rgba(250, 248, 245, 0.95) 50%, rgba(229, 221, 211, 0.45) 75%);
+  background: linear-gradient(90deg, rgba(226, 219, 208, 0.45) 25%, rgba(248, 247, 244, 0.95) 50%, rgba(226, 219, 208, 0.45) 75%);
   background-size: 200% 100%;
   animation: slp-shimmer 1.4s infinite linear;
 }
@@ -121,6 +249,13 @@
   .animate-slp-in,
   .animate-slp-ring,
   .animate-slp-breathe,
+  .animate-slp-orbit,
+  .animate-slp-orbit-reverse,
+  .animate-slp-float,
+  .animate-slp-sheen,
+  .animate-slp-shake,
+  .animate-slp-gold-dust,
+  .animate-slp-halo,
   .slp-shimmer {
     animation: none;
   }

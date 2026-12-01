@@ -22,6 +22,7 @@ import autoTable from 'jspdf-autotable';
 import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
+import { apiFetch } from '../lib/apiClient';
 import { exportRowsToCsv, exportRowsToExcel, formatCurrency } from '../lib/upiAndExport';
 import {
   formatAppDate,
@@ -410,7 +411,7 @@ export const ReportsPage: React.FC = () => {
     setAiLoading(true);
     setAiError(null);
     try {
-      const res = await fetch('/api/ai/deep-insights', {
+      const res = await apiFetch('/api/ai/deep-insights', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -432,8 +433,8 @@ export const ReportsPage: React.FC = () => {
       if (!res.ok) {
         throw new Error(
           language === 'te'
-            ? 'ఏఐ విశ్లేషణ ప్రస్తుతం అందుబాటులో లేదు. దయచేసి సెట్టింగ్స్‌లోని కీను తనిఖీ చేయండి.'
-            : data.error || 'Deep AI insights unavailable.'
+            ? 'స్మార్ట్ విశ్లేషణ ప్రస్తుతం అందుబాటులో లేదు.'
+            : data.error || 'Business insights are temporarily unavailable.'
         );
       }
       setAiInsights(data.text || data.analysis || '');
