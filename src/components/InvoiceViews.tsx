@@ -47,6 +47,7 @@ import {
   translateCustomerName,
   translateFooterMessage,
   translatePaymentMethod,
+  translatePersonName,
   translateProprietor,
   translateVariantLabel,
 } from '../lib/i18n';
@@ -623,7 +624,7 @@ export const A4InvoicePreview: React.FC<{
   const custName = translateCustomerName(bill.customerName, language);
   const payMethod = translatePaymentMethod(bill.paymentMethod, language);
 
-  const watermarkUrl = resolveWatermarkLogoUrl(business.logoUrl);
+  const watermarkUrl = resolveWatermarkLogoUrl(business.logoUrl, language);
 
   return (
     <div className="print-only-container relative w-full max-w-[780px] bg-white text-[#0A2240] rounded-xl border border-[#E5DDD3] shadow-sm overflow-hidden">
@@ -631,7 +632,7 @@ export const A4InvoicePreview: React.FC<{
         <div className="flex items-center gap-3 sm:gap-4 min-w-0">
           {settings?.showLogo !== false && (
             <img
-              src={resolveBusinessLogoUrl(business.logoUrl)}
+              src={resolveBusinessLogoUrl(business.logoUrl, language)}
               alt={bizName}
               referrerPolicy="no-referrer"
               className="w-12 h-12 sm:w-16 sm:h-16 rounded-xl object-contain bg-white p-1 shrink-0"
@@ -696,7 +697,7 @@ export const A4InvoicePreview: React.FC<{
               · {payMethod}
             </div>
             <div className="text-xs text-[#6D665E] mt-0.5">
-              {tr(language, 'Billed by:', 'బిల్ చేసినవారు:')} {bill.createdByName}
+              {tr(language, 'Billed by:', 'బిల్ చేసినవారు:')} {translatePersonName(bill.createdByName, language)}
             </div>
           </div>
         </div>
@@ -960,7 +961,7 @@ export const ThermalReceiptPreview: React.FC<{
   const custName = translateCustomerName(bill.customerName, language);
   const payMethod = translatePaymentMethod(bill.paymentMethod, language);
 
-  const thermalBgLogoUrl = resolveWatermarkLogoUrl(business.logoUrl);
+  const thermalBgLogoUrl = resolveWatermarkLogoUrl(business.logoUrl, language);
 
   return (
     <div

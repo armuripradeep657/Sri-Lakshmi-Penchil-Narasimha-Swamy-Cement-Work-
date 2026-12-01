@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   Clock,
@@ -10,6 +10,8 @@ import {
   ReceiptText,
   RotateCcw,
   Save,
+  ScanLine,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -19,6 +21,7 @@ import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
 import { resolveBusinessLogoUrl } from '../lib/seedData';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { ProductItemCounter } from '../components/ProductItemCounter';
 import {
   formatAppDate,
   tr,
@@ -42,14 +45,18 @@ export const BusinessSettingsPage: React.FC = () => {
     removedBills,
     payments,
     categories,
+    approvalRequests,
     saveBusinessProfile,
     saveBusinessSettings,
+    adjustStockAtomic,
+    requestStockUpdateApproval,
+    reviewApprovalRequest,
     restoreDeletedBillAtomic,
     permanentlyDeleteBillAtomic,
     restoreDeletedProduct,
     permanentlyDeleteProduct,
   } = useBillingData();
-  const { isAdmin, language, toggleLanguage } = useAuth();
+  const { activeUid, isAdmin, language, toggleLanguage } = useAuth();
 
   // Business Profile State
   const [name, setName] = useState(business?.name || '');
@@ -73,7 +80,14 @@ export const BusinessSettingsPage: React.FC = () => {
   const [autoWhatsAppThankYou, setAutoWhatsAppThankYou] = useState(
     businessSettings?.autoWhatsAppThankYou ?? true
   );
+  const [enableStaffItemCounter, setEnableStaffItemCounter] = useState(
+    businessSettings?.enableStaffItemCounter !== false
+  );
+  const [enableCustomerItemCounter, setEnableCustomerItemCounter] = useState(
+    businessSettings?.enableCustomerItemCounter !== false
+  );
   const [togglingAutoWa, setTogglingAutoWa] = useState(false);
+  const [togglingCounterAccess, setTogglingCounterAccess] = useState<'staff' | 'customer' | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -83,6 +97,24 @@ export const BusinessSettingsPage: React.FC = () => {
   const [recoveryBusyId, setRecoveryBusyId] = useState<string | null>(null);
   const [confirmPermanentId, setConfirmPermanentId] = useState<string | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const pendingStockRequests = useMemo(
+    () =>
+      isAdmin
+        ? approvalRequests.filter((r) => r.requestType === 'stock_update' && r.status === 'pending')
+        : [],
+    [isAdmin, approvalRequests]
+  );
+
+  const myRecentStockRequests = useMemo(
+    () =>
+      !isAdmin
+        ? approvalRequests
+            .filter((r) => r.requestType === 'stock_update' && (!activeUid || r.requesterUid === activeUid))
+            .slice(0, 6)
+        : [],
+    [isAdmin, approvalRequests, activeUid]
+  );
 
   useEffect(() => {
     if (business) {
@@ -106,6 +138,8 @@ export const BusinessSettingsPage: React.FC = () => {
       setFooterMessage(businessSettings.footerMessage || '');
       setInvoiceNotes(businessSettings.invoiceNotes || '');
       setAutoWhatsAppThankYou(businessSettings.autoWhatsAppThankYou ?? true);
+      setEnableStaffItemCounter(businessSettings.enableStaffItemCounter !== false);
+      setEnableCustomerItemCounter(businessSettings.enableCustomerItemCounter !== false);
     }
   }, [businessSettings]);
 
@@ -160,6 +194,8 @@ export const BusinessSettingsPage: React.FC = () => {
         footerMessage: footerMessage.trim(),
         invoiceNotes: invoiceNotes.trim(),
         autoWhatsAppThankYou,
+        enableStaffItemCounter,
+        enableCustomerItemCounter,
       });
       setFeedback(
         tr(
@@ -227,6 +263,192 @@ export const BusinessSettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {/* AI Camera / Photo Product & Stock Item Counter (Owner: Direct Stock Update + Approvals, Staff: Count + Request Approval) */}
+      {isAdmin ? (
+        <div className="space-y-4">
+          <ProductItemCounter
+            mode="admin"
+            language={language}
+            products={products}
+            pendingStockRequests={pendingStockRequests}
+            onAdminUpdateStock={adjustStockAtomic}
+            onAdminReviewRequest={reviewApprovalRequest}
+          />
+
+          {/* Role Access Toggles for Staff & Customer Item Counter */}
+          <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-5 space-y-3.5">
+            <div className="flex items-center gap-2 border-b border-[#EFEAE2] dark:border-slate-800 pb-3">
+              <ScanLine className="w-4 h-4 text-[#0F4C5C] dark:text-sky-400" />
+              <h3 className="text-sm font-bold text-[#0A2240] dark:text-white">
+                {tr(language, 'Product Item Counter Access (Staff & Customers)', 'వస్తువుల లెక్కింపు అనుమతులు (సిబ్బంది & కస్టమర్లు)')}
+              </h3>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* Staff Toggle */}
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950 p-3.5">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-[#0A2240] dark:text-white">
+                      {tr(language, 'Enable for Staff', 'సిబ్బందికి అనుమతి')}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        enableStaffItemCounter
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                          : 'bg-slate-200 text-[#2D3138] dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {enableStaffItemCounter ? tr(language, 'ON', 'ఆన్') : tr(language, 'OFF', 'ఆఫ్')}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#6D665E] dark:text-slate-400 leading-relaxed">
+                    {tr(
+                      language,
+                      'Staff can scan or upload photos to count items and send a stock update approval request to Owner (cannot change stock directly).',
+                      'సిబ్బంది స్కాన్ లేదా ఫోటో ద్వారా వస్తువులను లెక్కించి, స్టాక్ అప్‌డేట్ కోసం యజమాని ఆమోదం కోరవచ్చు (నేరుగా స్టాక్ మార్చలేరు).'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enableStaffItemCounter}
+                  aria-label={tr(language, 'Enable Item Counter for Staff', 'సిబ్బందికి ఐటెమ్ కౌంటర్ అనుమతి')}
+                  disabled={togglingCounterAccess === 'staff'}
+                  onClick={async () => {
+                    const nextVal = !enableStaffItemCounter;
+                    setEnableStaffItemCounter(nextVal);
+                    setTogglingCounterAccess('staff');
+                    setError(null);
+                    try {
+                      await saveBusinessSettings({ enableStaffItemCounter: nextVal });
+                      setFeedback(
+                        nextVal
+                          ? tr(language, 'Item Counter enabled for Staff.', 'సిబ్బందికి ఐటెమ్ కౌంటర్ ఆన్ చేయబడింది.')
+                          : tr(language, 'Item Counter disabled for Staff.', 'సిబ్బందికి ఐటెమ్ కౌంటర్ ఆఫ్ చేయబడింది.')
+                      );
+                    } catch (err) {
+                      setEnableStaffItemCounter(!nextVal);
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : tr(language, 'Failed to update Staff Counter setting.', 'సిబ్బంది సెట్టింగ్ మార్చడం విఫలమైంది.')
+                      );
+                    } finally {
+                      setTogglingCounterAccess(null);
+                    }
+                  }}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors disabled:opacity-50 ${
+                    enableStaffItemCounter
+                      ? 'bg-[#16A34A] border-[#15803D]'
+                      : 'bg-slate-300 dark:bg-slate-700 border-slate-400/50 dark:border-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                      enableStaffItemCounter ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Customer Toggle */}
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950 p-3.5">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-[#0A2240] dark:text-white">
+                      {tr(language, 'Enable for Customers', 'కస్టమర్లకు అనుమతి')}
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        enableCustomerItemCounter
+                          ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                          : 'bg-slate-200 text-[#2D3138] dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {enableCustomerItemCounter ? tr(language, 'ON', 'ఆన్') : tr(language, 'OFF', 'ఆఫ్')}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#6D665E] dark:text-slate-400 leading-relaxed">
+                    {tr(
+                      language,
+                      'Customers viewing their digital bill link can scan or upload photos to verify item counts (count-only mode, no stock access).',
+                      'డిజిటల్ బిల్ లింక్ చూసే కస్టమర్లు స్కాన్ లేదా ఫోటో ద్వారా వస్తువుల సంఖ్యను సరిచూసుకోవచ్చు (లెక్కింపు మాత్రమే).'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enableCustomerItemCounter}
+                  aria-label={tr(language, 'Enable Item Counter for Customers', 'కస్టమర్లకు ఐటెమ్ కౌంటర్ అనుమతి')}
+                  disabled={togglingCounterAccess === 'customer'}
+                  onClick={async () => {
+                    const nextVal = !enableCustomerItemCounter;
+                    setEnableCustomerItemCounter(nextVal);
+                    setTogglingCounterAccess('customer');
+                    setError(null);
+                    try {
+                      await saveBusinessSettings({ enableCustomerItemCounter: nextVal });
+                      setFeedback(
+                        nextVal
+                          ? tr(language, 'Item Counter enabled for Customers.', 'కస్టమర్లకు ఐటెమ్ కౌంటర్ ఆన్ చేయబడింది.')
+                          : tr(language, 'Item Counter disabled for Customers.', 'కస్టమర్లకు ఐటెమ్ కౌంటర్ ఆఫ్ చేయబడింది.')
+                      );
+                    } catch (err) {
+                      setEnableCustomerItemCounter(!nextVal);
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : tr(language, 'Failed to update Customer Counter setting.', 'కస్టమర్ సెట్టింగ్ మార్చడం విఫలమైంది.')
+                      );
+                    } finally {
+                      setTogglingCounterAccess(null);
+                    }
+                  }}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors disabled:opacity-50 ${
+                    enableCustomerItemCounter
+                      ? 'bg-[#16A34A] border-[#15803D]'
+                      : 'bg-slate-300 dark:bg-slate-700 border-slate-400/50 dark:border-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                      enableCustomerItemCounter ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : enableStaffItemCounter ? (
+        <ProductItemCounter
+          mode="staff"
+          language={language}
+          products={products}
+          myRecentStockRequests={myRecentStockRequests}
+          onStaffRequestApproval={requestStockUpdateApproval}
+        />
+      ) : (
+        <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-5 flex items-center gap-3 text-xs text-[#6D665E] dark:text-slate-300">
+          <ShieldCheck className="w-5 h-5 text-[#9A4307] shrink-0" />
+          <div>
+            <div className="font-bold text-[#0A2240] dark:text-white">
+              {tr(language, 'Product Item Counter is Currently Disabled', 'వస్తువుల లెక్కింపు ప్రస్తుతం ఆఫ్‌లో ఉంది')}
+            </div>
+            <p className="mt-0.5">
+              {tr(
+                language,
+                'Ask the shop owner to enable Staff Product Item Counter in Settings.',
+                'సిబ్బంది వస్తువుల లెక్కింపును ఆన్ చేయమని యజమానిని కోరండి.'
+              )}
+            </p>
+          </div>
+        </div>
+      )}
+
     <form onSubmit={handleSaveAll} className="space-y-6">
       {feedback && (
         <div className="rounded-xl border border-[#C5E8D1] dark:border-emerald-900/50 bg-[#E7F6EC] dark:bg-emerald-950/30 px-4 py-2.5 text-xs text-[#15803D] dark:text-emerald-300">
@@ -268,6 +490,8 @@ export const BusinessSettingsPage: React.FC = () => {
         </div>
       </div>
 
+      {isAdmin && (
+      <>
       {/* Business Profile */}
       <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-6 space-y-4">
         <div className="flex items-center gap-2 border-b border-[#EFEAE2] dark:border-slate-800 pb-3">
@@ -279,7 +503,7 @@ export const BusinessSettingsPage: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-4">
           <img
-            src={resolveBusinessLogoUrl(logoUrl)}
+            src={resolveBusinessLogoUrl(logoUrl, language)}
             alt={tr(language, 'Business Emblem', 'వ్యాపార లోగో')}
             className="w-16 h-16 rounded-xl object-contain bg-white p-0.5 border border-[#E5DDD3] dark:border-slate-700"
           />
@@ -585,7 +809,6 @@ export const BusinessSettingsPage: React.FC = () => {
         {restorePreview && <p className="text-xs text-[#9A4307]">{restorePreview}</p>}
       </div>
 
-      {isAdmin && (
         <div className="flex justify-end">
           <button
             type="submit"
@@ -598,10 +821,12 @@ export const BusinessSettingsPage: React.FC = () => {
               : tr(language, 'Save & Sync All Settings', 'అన్ని సెట్టింగ్స్ సేవ్ & సింక్ చేయి')}
           </button>
         </div>
+      </>
       )}
     </form>
 
-      {/* Removed Bills & Products (10-Day Recovery Bin) */}
+      {/* Removed Bills & Products (10-Day Recovery Bin — Owner Only) */}
+      {isAdmin && (
       <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EFEAE2] dark:border-slate-800 pb-3">
           <div>
@@ -970,6 +1195,7 @@ export const BusinessSettingsPage: React.FC = () => {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 };

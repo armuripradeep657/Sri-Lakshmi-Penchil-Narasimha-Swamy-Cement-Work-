@@ -12,8 +12,9 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { maskEmail } from '../lib/e2eCrypto';
-import { DEFAULT_BUSINESS_LOGO } from '../lib/seedData';
-import { tr, translateBusinessName } from '../lib/i18n';
+import { resolveBusinessLogoUrl } from '../lib/seedData';
+import { tr, translateBusinessName, translatePersonName } from '../lib/i18n';
+import { BrandVideoEmblem } from './BrandVideoEmblem';
 
 interface MpinSetupGateProps {
   onComplete: () => void;
@@ -132,11 +133,21 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-center bg-gradient-to-b from-[#FFFDF7] via-[#FAF3E3] to-[#F2E5CB] lg:bg-gradient-to-br lg:from-[#160D06] lg:via-[#26170A] lg:to-[#120A04] text-[#3F2811]">
+      {/* Subtle Animated Brand Background */}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden">
+        <div className="w-[340px] h-[340px] sm:w-[460px] sm:h-[460px] rounded-full overflow-hidden opacity-[0.09] lg:opacity-[0.16] lg:mix-blend-screen [mask-image:radial-gradient(circle,black_46%,transparent_74%)] [-webkit-mask-image:radial-gradient(circle,black_46%,transparent_74%)]">
+          <BrandVideoEmblem
+            fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
+            decorative
+            className="w-full h-full object-cover scale-105"
+          />
+        </div>
+      </div>
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.34, ease: [0.16, 1, 0.3, 1] }}
-        className="relative z-10 w-full h-full lg:h-auto lg:max-h-[94dvh] max-w-[430px] lg:rounded-[34px] bg-gradient-to-b from-[#FFFDF8] via-[#FBF4E5] to-[#F3E6CC] lg:border lg:border-[#E2C999]/70 lg:shadow-[0_28px_80px_rgba(0,0,0,0.55)] flex flex-col justify-between px-5 pt-safe pb-safe py-3 sm:py-5 overflow-hidden"
+        className="relative z-10 w-full h-full lg:h-auto lg:max-h-[94dvh] max-w-[430px] lg:rounded-[34px] bg-gradient-to-b from-[#FFFDF8]/95 via-[#FBF4E5]/95 to-[#F3E6CC]/95 lg:border lg:border-[#E2C999]/70 lg:shadow-[0_28px_80px_rgba(0,0,0,0.55)] flex flex-col justify-between px-5 pt-safe pb-safe py-3 sm:py-5 overflow-hidden"
       >
         {/* Top Compact Utility Row */}
         <div className="flex items-center justify-between gap-2 shrink-0">
@@ -146,7 +157,7 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
             className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-full border border-[#DEC9A2] bg-white/80 text-[#4A2E12] text-[11px] font-bold hover:bg-white transition whitespace-nowrap"
           >
             <Globe className="w-3.5 h-3.5 text-[#A47528]" />
-            <span>{language === 'te' ? 'English' : 'తెలుగు'}</span>
+            <span>{language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}</span>
           </button>
           <button
             type="button"
@@ -199,20 +210,20 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                 className="w-full space-y-3"
               >
                 <div className="flex flex-col items-center text-center">
-                  <div className="relative w-16 h-16 flex items-center justify-center">
+                  <div className="relative w-24 h-24 flex items-center justify-center">
                     <div className="absolute inset-0 rounded-full border border-dashed border-[#C8933A]/65 animate-slp-orbit" />
-                    <div className="relative w-13 h-13 rounded-full bg-white p-1 border-2 border-[#E2BA68] shadow-md overflow-hidden flex items-center justify-center">
-                      <img
-                        src={DEFAULT_BUSINESS_LOGO}
+                    <div className="relative w-20 h-20 rounded-full bg-[#0B0907] border-2 border-[#E2BA68] shadow-md overflow-hidden flex items-center justify-center">
+                      <BrandVideoEmblem
+                        fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
                         alt={translateBusinessName(undefined, language)}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-contain"
+                        className="w-full h-full object-cover scale-[1.03]"
+                        imageClassName="w-full h-full object-contain bg-white p-1"
                       />
                     </div>
                   </div>
 
                   <div className="mt-1.5 text-[11px] font-semibold text-[#8E611E] truncate max-w-full">
-                    {userAccount?.displayName || firebaseUser?.displayName || 'User'} ·{' '}
+                    {translatePersonName(userAccount?.displayName || firebaseUser?.displayName, language)} ·{' '}
                     <span className="font-mono text-[#6B5337]">
                       {maskEmail(userAccount?.email || firebaseUser?.email)}
                     </span>

@@ -34,22 +34,25 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { BrandVideoEmblem } from './components/BrandVideoEmblem';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LegalFooterLinks } from './components/LegalModals';
 import { MpinSetupGate } from './components/MpinSetupGate';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { PWAInstallPopup } from './components/PWAInstallPopup';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { BillingDataProvider, CartItemInput, useBillingData } from './context/BillingDataContext';
 import { apiFetch } from './lib/apiClient';
 import { maskEmail, maskPhone } from './lib/e2eCrypto';
 import { SecurityWarningEvent, subscribeSecurityWarnings } from './lib/securityGuard';
-import { DEFAULT_BUSINESS_LOGO, getCopyrightNotice, resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './lib/seedData';
+import { getCopyrightNotice, resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './lib/seedData';
 import { getDefaultProductImage, resolveProductImage } from './lib/productImages';
 import { formatCurrency } from './lib/upiAndExport';
 import {
   tr,
   translateBusinessName,
+  translatePersonName,
   translateProductName,
   translateProprietor,
   translateSystemText,
@@ -87,7 +90,7 @@ interface NavItemConfig {
   requiresReportsPerm?: boolean;
 }
 
-const STAFF_ALLOWED_PAGES: NavPageId[] = ['new-billing', 'bill-history', 'scanner', 'profile'];
+const STAFF_ALLOWED_PAGES: NavPageId[] = ['new-billing', 'bill-history', 'scanner', 'settings', 'profile'];
 
 const NAV_ITEMS: NavItemConfig[] = [
   { id: 'new-billing', label: 'New Billing', labelTe: 'కొత్త బిల్లింగ్', icon: FilePlus2 },
@@ -107,7 +110,7 @@ const NAV_ITEMS: NavItemConfig[] = [
   { id: 'notifications', label: 'Notifications', labelTe: 'నోటిఫికేషన్లు', icon: Bell },
   { id: 'devices', label: 'Device Management', labelTe: 'పరికరాలు', icon: Laptop, adminOnly: true },
   { id: 'users', label: 'User Management', labelTe: 'యూజర్ నిర్వహణ', icon: UserCog, adminOnly: true },
-  { id: 'settings', label: 'Business Settings', labelTe: 'బిజినెస్ సెట్టింగ్స్', icon: Settings, adminOnly: true },
+  { id: 'settings', label: 'Settings', labelTe: 'సెట్టింగ్స్', icon: Settings },
   { id: 'help-support', label: 'Help & Support', labelTe: 'సహాయం & మద్దతు', icon: HelpCircle },
 ];
 
@@ -140,7 +143,7 @@ const AuthenticatedShell: React.FC = () => {
     logout,
     lockWithMpin,
   } = useAuth();
-  const { business, products, notifications } = useBillingData();
+  const { business, products, notifications, markNotificationRead } = useBillingData();
 
   const [activePage, setActivePage] = useState<NavPageId>(() => extractInitialPage());
   const [liveSecurityWarning, setLiveSecurityWarning] = useState<SecurityWarningEvent | null>(null);
@@ -219,22 +222,24 @@ const AuthenticatedShell: React.FC = () => {
         0
       );
 
-      if (activePage !== 'new-billing') {
-        if (cartToastTimerRef.current) window.clearTimeout(cartToastTimerRef.current);
-        setCartPopToast({
-          id: Date.now() + Math.random(),
-          title: displayVariant ? `${displayProdName} · ${displayVariant}` : displayProdName,
-          subtitle:
-            unitPrice < fixedPrice
-              ? tr(language, `Added ₹${unitPrice} (Fixed ₹${fixedPrice})`, `₹${unitPrice} జోడించబడింది (స్థిర ధర ₹${fixedPrice})`)
-              : tr(language, `Added ₹${unitPrice}`, `₹${unitPrice} జోడించబడింది`),
-          thumb: resolveProductImage(product),
-          fallbackThumb: getDefaultProductImage(product.name, product.category),
-          totalUnits: nextUnits,
-          grandTotal: nextGrandTotal,
-        });
-        cartToastTimerRef.current = window.setTimeout(() => setCartPopToast(null), 4500);
-      }
+      if (cartToastTimerRef.current) window.clearTimeout(cartToastTimerRef.current);
+      setCartPopToast({
+        id: Date.now() + Math.random(),
+        title: displayVariant ? `${displayProdName} · ${displayVariant}` : displayProdName,
+        subtitle:
+          unitPrice < fixedPrice
+            ? tr(
+                language,
+                `Added ₹${unitPrice} (Fixed ₹${fixedPrice})`,
+                `₹${unitPrice} జోడించబడింది (స్థిర ధర ₹${fixedPrice})`
+              )
+            : tr(language, `Added ₹${unitPrice}`, `₹${unitPrice} జోడించబడింది`),
+        thumb: resolveProductImage(product),
+        fallbackThumb: getDefaultProductImage(product.name, product.category),
+        totalUnits: nextUnits,
+        grandTotal: nextGrandTotal,
+      });
+      cartToastTimerRef.current = window.setTimeout(() => setCartPopToast(null), 4200);
 
       return nextCart;
     });
@@ -445,7 +450,7 @@ const AuthenticatedShell: React.FC = () => {
       case 'users':
         return isAdmin ? <UserManagementPage /> : billingPageEl;
       case 'settings':
-        return isAdmin ? <BusinessSettingsPage /> : billingPageEl;
+        return <BusinessSettingsPage />;
       case 'help-support':
         return <HelpSupportPage onNavigate={handleNavigate} />;
       default:
@@ -453,11 +458,17 @@ const AuthenticatedShell: React.FC = () => {
     }
   };
 
-  const logoSrc = resolveBusinessLogoUrl(business?.logoUrl);
-  const watermarkSrc = resolveWatermarkLogoUrl(business?.logoUrl);
+  const logoSrc = resolveBusinessLogoUrl(business?.logoUrl, language);
+  const watermarkSrc = resolveWatermarkLogoUrl(business?.logoUrl, language);
   const copyrightText = getCopyrightNotice(business?.name, language);
   const brandTitle = translateBusinessName(business?.name, language);
   const proprietorText = translateProprietor(business?.proprietor, language);
+  const displayUserName = translatePersonName(userAccount?.displayName, language);
+
+  useEffect(() => {
+    document.documentElement.lang = language === 'te' ? 'te' : 'en';
+    document.title = brandTitle;
+  }, [language, brandTitle]);
 
   return (
     <div className="min-h-screen bg-[#F8F7F4] dark:bg-slate-950 text-[#0B1F3A] dark:text-slate-100 flex overflow-x-hidden">
@@ -563,7 +574,7 @@ const AuthenticatedShell: React.FC = () => {
               className="flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/80 dark:bg-slate-800 border border-[#DFD7CC] dark:border-slate-700 hover:bg-white text-[#0A2240] dark:text-slate-100 text-[11px] font-semibold transition"
             >
               <Globe className="w-3.5 h-3.5 text-[#9A4307] dark:text-amber-400 shrink-0" />
-              {!sidebarCollapsed && <span>{language === 'te' ? 'ఇంగ్లీష్' : 'తెలుగు'}</span>}
+              {!sidebarCollapsed && <span>{language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}</span>}
             </button>
           </div>
           {!sidebarCollapsed && (
@@ -575,16 +586,16 @@ const AuthenticatedShell: React.FC = () => {
               {userAccount?.photoDataUrl ? (
                 <img
                   src={userAccount.photoDataUrl}
-                  alt={userAccount.displayName}
+                  alt={displayUserName}
                   className="w-8 h-8 rounded-full object-cover border border-[#DFD7CC] shrink-0"
                 />
               ) : (
                 <div className="w-8 h-8 rounded-full bg-[#0A2240] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                  {(userAccount?.displayName || 'U').slice(0, 1).toUpperCase()}
+                  {(displayUserName || 'U').slice(0, 1).toUpperCase()}
                 </div>
               )}
               <div className="min-w-0">
-                <div className="font-semibold text-[#0A2240] dark:text-white truncate">{userAccount?.displayName}</div>
+                <div className="font-semibold text-[#0A2240] dark:text-white truncate">{displayUserName}</div>
                 <div className="text-[11px] text-[#6D665E] dark:text-slate-400 flex items-center gap-1 capitalize">
                   <ShieldCheck className="w-3 h-3 text-[#15803D] shrink-0" />
                   <span>{role === 'admin' ? tr(language, 'Admin', 'అడ్మిన్') : tr(language, 'Staff', 'సిబ్బంది')}</span>
@@ -619,19 +630,21 @@ const AuthenticatedShell: React.FC = () => {
         </div>
       </aside>
 
-      {/* Centered Middle App Logo Watermark Across Admin & Staff Portals (Box-Free Transparent Logo Only) */}
+      {/* Centered Entire-App Animated Brand Video Watermark (Radial-Feathered, Non-Blocking, Fallback-Safe) */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none fixed inset-0 z-[25] flex items-center justify-center ${
+        className={`pointer-events-none fixed inset-0 z-[25] flex items-center justify-center overflow-hidden ${
           sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-[252px]'
         }`}
       >
-        <img
-          src={watermarkSrc}
-          alt=""
-          referrerPolicy="no-referrer"
-          className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] dark:opacity-[0.07] mix-blend-multiply dark:mix-blend-normal select-none animate-slp-breathe"
-        />
+        <div className="w-[300px] h-[300px] sm:w-[420px] sm:h-[420px] rounded-full overflow-hidden opacity-[0.12] dark:opacity-[0.16] dark:mix-blend-screen [mask-image:radial-gradient(circle,black_46%,transparent_74%)] [-webkit-mask-image:radial-gradient(circle,black_46%,transparent_74%)] select-none">
+          <BrandVideoEmblem
+            fallbackImageSrc={watermarkSrc}
+            decorative
+            className="w-full h-full object-cover scale-105"
+            imageClassName="w-full h-full object-contain opacity-90"
+          />
+        </div>
       </div>
 
       {/* Main Content Column */}
@@ -729,17 +742,17 @@ const AuthenticatedShell: React.FC = () => {
                 {userAccount.photoDataUrl ? (
                   <img
                     src={userAccount.photoDataUrl}
-                    alt={userAccount.displayName}
+                    alt={displayUserName}
                     className="w-9 h-9 rounded-full object-cover border border-[#DFD7CC] shrink-0"
                   />
                 ) : (
                   <div className="w-9 h-9 rounded-full bg-[#0A2240] text-white font-bold text-xs flex items-center justify-center shrink-0">
-                    {(userAccount.displayName || 'S').slice(0, 1).toUpperCase()}
+                    {(displayUserName || 'S').slice(0, 1).toUpperCase()}
                   </div>
                 )}
                 <div className="min-w-0">
                   <div className="text-xs sm:text-sm font-bold text-[#0A2240] dark:text-slate-100 truncate">
-                    {userAccount.displayName}
+                    {displayUserName}
                   </div>
                   <div className="text-[11px] text-[#6D665E] dark:text-slate-400 font-mono truncate">
                     {userAccount.phoneNumber
@@ -789,10 +802,10 @@ const AuthenticatedShell: React.FC = () => {
         </main>
       </div>
 
-      {/* Fixed Mobile Bottom Navigation (Staff: 4 Tabs, Admin: 6 Tabs with combined Income/Exp) */}
+      {/* Fixed Mobile Bottom Navigation (Staff: 5 Tabs including Settings/Counter, Admin: 6 Tabs) */}
       <nav
         className={`lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-[#E5DDD3] dark:border-slate-800 grid ${
-          isAdmin ? 'grid-cols-6' : 'grid-cols-4'
+          isAdmin ? 'grid-cols-6' : 'grid-cols-5'
         } min-h-[64px] pb-safe px-0.5 shadow-[0_-4px_18px_rgba(10,34,64,0.06)]`}
       >
         {(
@@ -809,6 +822,7 @@ const AuthenticatedShell: React.FC = () => {
                 { id: 'new-billing', label: tr(language, 'New Bill', 'కొత్త బిల్'), icon: FilePlus2 },
                 { id: 'bill-history', label: tr(language, 'My Bills', 'నా బిల్లులు'), icon: History },
                 { id: 'scanner', label: tr(language, 'Scanner', 'స్కానర్'), icon: ScanBarcode },
+                { id: 'settings', label: tr(language, 'Settings', 'సెట్టింగ్స్'), icon: Settings },
                 { id: 'profile', label: tr(language, 'Profile', 'ప్రొఫైల్'), icon: User },
               ]) as Array<{
             id: NavPageId;
@@ -926,7 +940,7 @@ const AuthenticatedShell: React.FC = () => {
                     className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-[#DFD7CC] hover:bg-[#FAF8F5] text-[#0A2240] text-xs font-semibold"
                   >
                     <Globe className="w-3.5 h-3.5 text-[#9A4307]" />
-                    <span>{language === 'te' ? 'ఇంగ్లీష్' : 'తెలుగు'}</span>
+                    <span>{language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}</span>
                   </button>
                 </div>
                 <div className={`grid gap-2 ${userAccount?.mpinEnabled ? 'grid-cols-2' : 'grid-cols-1'}`}>
@@ -962,7 +976,7 @@ const AuthenticatedShell: React.FC = () => {
                   className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-[#C23B2B] hover:bg-[#A32E20] text-white text-xs font-semibold"
                 >
                   <LogOut className="w-4 h-4" />{' '}
-                  {tr(language, `Sign Out (${userAccount?.displayName})`, `సైన్ అవుట్ (${userAccount?.displayName})`)}
+                  {tr(language, `Sign Out (${displayUserName})`, `సైన్ అవుట్ (${displayUserName})`)}
                 </button>
                 <div className="pt-1 text-center text-[10px] leading-tight text-[#6D665E] dark:text-slate-400 space-y-1">
                   <div>{copyrightText}</div>
@@ -975,16 +989,16 @@ const AuthenticatedShell: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Global Add-to-Cart Pop Notification */}
+      {/* Bottom-Docked Global Add-to-Cart Pop Notification (Always Visible on Item Add) */}
       <AnimatePresence>
         {cartPopToast && (
           <motion.div
             key={cartPopToast.id}
-            initial={{ opacity: 0, y: -22, scale: 0.92 }}
+            initial={{ opacity: 0, y: 28, scale: 0.94 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -16, scale: 0.94 }}
-            transition={{ type: 'spring', stiffness: 460, damping: 26 }}
-            className="fixed top-[72px] inset-x-3 sm:inset-x-auto sm:right-6 sm:w-[375px] z-40 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#0A2240] shadow-xl shadow-[#0A2240]/15 p-3 flex items-center justify-between gap-3"
+            exit={{ opacity: 0, y: 22, scale: 0.95 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 28 }}
+            className="fixed bottom-[74px] lg:bottom-5 inset-x-3 sm:inset-x-auto sm:right-6 sm:w-[405px] z-40 rounded-2xl bg-gradient-to-r from-[#07162B] via-[#0B2542] to-[#0F4C5C] text-white border border-[#2DD4BF]/50 shadow-2xl shadow-[#07162B]/45 p-3 flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="relative shrink-0">
@@ -997,20 +1011,20 @@ const AuthenticatedShell: React.FC = () => {
                       e.currentTarget.src = cartPopToast.fallbackThumb;
                     }
                   }}
-                  className="w-11 h-11 rounded-xl object-cover border border-[#E5DDD3] dark:border-slate-700"
+                  className="w-11 h-11 rounded-xl object-cover border border-white/25 bg-white"
                 />
-                <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#15803D] text-white flex items-center justify-center shadow">
+                <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#16A34A] text-white flex items-center justify-center shadow">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                 </span>
               </div>
               <div className="min-w-0">
-                <div className="text-[10px] font-bold uppercase tracking-wide text-[#15803D] dark:text-emerald-400">
+                <div className="text-[10px] font-bold uppercase tracking-wide text-[#5EEAD4]">
                   {tr(language, 'Added to Cart', 'కార్ట్‌లో జోడించబడింది')}
                 </div>
-                <div className="text-xs font-bold text-[#0A2240] dark:text-white truncate">
+                <div className="text-xs font-bold text-white truncate">
                   {cartPopToast.title}
                 </div>
-                <div className="text-[11px] text-[#9A4307] dark:text-amber-400 font-semibold truncate">
+                <div className="text-[11px] text-[#FDE68A] font-semibold truncate">
                   {cartPopToast.subtitle} · {cartPopToast.totalUnits} {tr(language, 'items', 'వస్తువులు')} (
                   {formatCurrency(cartPopToast.grandTotal)})
                 </div>
@@ -1025,15 +1039,15 @@ const AuthenticatedShell: React.FC = () => {
                   setActivePage('new-billing');
                   setViewCartNonce(Date.now());
                 }}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs font-bold shadow-sm whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-[#2DD4BF] via-[#22D3EE] to-[#60A5FA] hover:brightness-105 text-[#07162B] text-xs font-extrabold shadow-md shadow-[#22D3EE]/30 whitespace-nowrap"
               >
                 {tr(language, 'View Cart', 'కార్ట్ చూడండి')}
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
               </motion.button>
               <button
                 type="button"
                 onClick={() => setCartPopToast(null)}
-                className="p-1.5 rounded-lg text-[#6D665E] hover:text-[#0A2240] dark:hover:text-slate-200"
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
                 aria-label={tr(language, 'Dismiss cart notification', 'నోటిఫికేషన్‌ను మూసివేయండి')}
               >
                 <X className="w-3.5 h-3.5" />
@@ -1052,7 +1066,7 @@ const AuthenticatedShell: React.FC = () => {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -16, scale: 0.94 }}
             transition={{ type: 'spring', stiffness: 460, damping: 28 }}
-            className={`fixed ${cartPopToast ? 'top-[152px]' : 'top-[72px]'} inset-x-3 sm:inset-x-auto sm:right-6 sm:w-[390px] z-40 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#9A4307] shadow-xl shadow-[#9A4307]/15 p-3.5 flex items-start justify-between gap-3`}
+            className="fixed top-[72px] inset-x-3 sm:inset-x-auto sm:right-6 sm:w-[390px] z-40 rounded-2xl bg-white dark:bg-slate-900 border-2 border-[#9A4307] shadow-xl shadow-[#9A4307]/15 p-3.5 flex items-start justify-between gap-3"
           >
             <div className="flex items-start gap-2.5 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-[#FDF3DF] text-[#9A4307] flex items-center justify-center shrink-0 border border-[#F0D9B5]">
@@ -1075,7 +1089,9 @@ const AuthenticatedShell: React.FC = () => {
                 type="button"
                 onClick={() => {
                   const target = ownerLiveAlert.targetPage;
+                  const alertId = ownerLiveAlert.id;
                   setOwnerLiveAlert(null);
+                  void markNotificationRead(alertId);
                   handleNavigate(target);
                 }}
                 className="px-2.5 py-1.5 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-[11px] font-bold whitespace-nowrap"
@@ -1084,7 +1100,11 @@ const AuthenticatedShell: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => setOwnerLiveAlert(null)}
+                onClick={() => {
+                  const alertId = ownerLiveAlert.id;
+                  setOwnerLiveAlert(null);
+                  void markNotificationRead(alertId);
+                }}
                 className="p-1.5 rounded-lg text-[#6D665E] hover:text-[#0A2240] dark:hover:text-slate-200"
                 aria-label={tr(language, 'Dismiss alert', 'హెచ్చరికను మూసివేయండి')}
               >
@@ -1140,7 +1160,7 @@ const RootRouter: React.FC = () => {
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setLaunchSplashVisible(false);
-    }, 1750);
+    }, 1500);
     return () => window.clearTimeout(timer);
   }, []);
 
@@ -1160,7 +1180,7 @@ const RootRouter: React.FC = () => {
     if (wasOnLoginRef.current && activeUid && userAccount && !mpinLocked && !accessDeniedReason && !deviceRevoked) {
       wasOnLoginRef.current = false;
       setUnlockBurstVisible(true);
-      const timer = window.setTimeout(() => setUnlockBurstVisible(false), 320);
+      const timer = window.setTimeout(() => setUnlockBurstVisible(false), 160);
       return () => window.clearTimeout(timer);
     }
   }, [isOnLoginScreen, activeUid, userAccount, mpinLocked, accessDeniedReason, deviceRevoked]);
@@ -1199,15 +1219,15 @@ const RootRouter: React.FC = () => {
           transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
           className="relative z-10 flex flex-col items-center text-center"
         >
-          {/* Circular Business Emblem with Concentric Golden Halo Rings */}
-          <div className="relative w-60 h-60 sm:w-68 sm:h-68 flex items-center justify-center">
+          {/* Circular Business Video Emblem with Concentric Golden Halo Rings */}
+          <div className="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center">
             {/* Outer Thin Golden Ring */}
             <motion.div
               aria-hidden="true"
               initial={{ scale: 0.82, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute inset-0 rounded-full border border-[#CFA24B]/35 dark:border-[#F5C15C]/25"
+              className="absolute inset-0 rounded-full border border-[#CFA24B]/40 dark:border-[#F5C15C]/30"
             />
             {/* Middle Thin Golden Ring */}
             <motion.div
@@ -1215,29 +1235,25 @@ const RootRouter: React.FC = () => {
               initial={{ scale: 0.86, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               transition={{ duration: 0.6, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute inset-4 rounded-full border border-[#C7963A]/50 dark:border-[#F5C15C]/40"
+              className="absolute inset-3.5 rounded-full border border-[#C7963A]/55 dark:border-[#F5C15C]/45"
             />
             {/* Soft Warm Golden Radial Aura */}
             <div
               aria-hidden="true"
-              className="absolute inset-6 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.92)_0%,rgba(235,192,98,0.42)_60%,transparent_80%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.34)_0%,rgba(217,154,46,0.12)_65%,transparent_85%)] blur-md"
+              className="absolute inset-5 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.92)_0%,rgba(235,192,98,0.44)_60%,transparent_80%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.34)_0%,rgba(217,154,46,0.12)_65%,transparent_85%)] blur-md"
             />
-            {/* Circular Emblem Medallion */}
+            {/* Circular Animated Video Medallion */}
             <motion.div
-              initial={{ scale: 0.78, opacity: 0 }}
+              initial={{ scale: 0.82, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               transition={{ type: 'spring', stiffness: 220, damping: 20 }}
-              className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-full bg-white p-2 border-[2.5px] border-[#DFB65D] shadow-[0_10px_36px_rgba(176,129,42,0.32)] overflow-hidden"
+              className="relative w-52 h-52 sm:w-60 sm:h-60 rounded-full bg-[#0B0907] border-[2.5px] border-[#DFB65D] shadow-[0_12px_40px_rgba(176,129,42,0.42)] overflow-hidden"
             >
-              <img
-                src={DEFAULT_BUSINESS_LOGO}
+              <BrandVideoEmblem
+                fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
                 alt={translateBusinessName(undefined, language)}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain"
-              />
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/65 to-transparent animate-slp-sheen"
+                className="w-full h-full object-cover scale-[1.03]"
+                imageClassName="w-full h-full object-contain bg-white p-2"
               />
             </motion.div>
           </div>
@@ -1265,27 +1281,36 @@ const RootRouter: React.FC = () => {
   }
 
   if (mpinLocked || !activeUid || !userAccount || accessDeniedReason || deviceRevoked) {
-    return <LoginPage />;
+    return (
+      <>
+        <LoginPage />
+        <PWAInstallPopup />
+      </>
+    );
   }
 
   // First-time Google/Password sign-in -> Prompt to create 4-Digit Fast MPIN immediately
   if (!userAccount.mpinEnabled && !mpinSetupDismissed) {
     return (
-      <MpinSetupGate
-        onComplete={() => {
-          setMpinSetupDismissed(true);
-        }}
-        onSkip={() => {
-          markMpinSetupSkipped(activeUid);
-          setMpinSetupDismissed(true);
-        }}
-      />
+      <>
+        <MpinSetupGate
+          onComplete={() => {
+            setMpinSetupDismissed(true);
+          }}
+          onSkip={() => {
+            markMpinSetupSkipped(activeUid);
+            setMpinSetupDismissed(true);
+          }}
+        />
+        <PWAInstallPopup />
+      </>
     );
   }
 
   return (
     <BillingDataProvider>
       <AuthenticatedShell />
+      <PWAInstallPopup />
       {/* Smooth Warm Ivory Dissolve Into App (Matches Video 00:08 → 00:09) */}
       <AnimatePresence>
         {unlockBurstVisible && (
@@ -1295,7 +1320,7 @@ const RootRouter: React.FC = () => {
             initial={{ opacity: 1 }}
             animate={{ opacity: 0 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             className="pointer-events-none fixed inset-0 z-[80] bg-[#FAF4E5]/85 dark:bg-[#171007]/85"
           />
         )}

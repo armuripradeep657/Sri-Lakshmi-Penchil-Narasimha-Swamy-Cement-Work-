@@ -16,7 +16,7 @@
         "defaultTaxRate": { "type": "number" },
         "billPrefix": { "type": "string", "maxLength": 20 },
         "nextBillNumber": { "type": "integer" },
-        "logoUrl": { "type": "string", "maxLength": 2000 },
+        "logoUrl": { "type": "string", "maxLength": 500000 },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "ownerEmail": { "type": "string", "maxLength": 160 },
         "authorizedUids": { "type": "array" },
@@ -209,7 +209,7 @@
         "customerName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "customerMobile": { "type": "string", "maxLength": 30 },
         "customerAddress": { "type": "string", "maxLength": 400 },
-        "itemsSummary": { "type": "string", "maxLength": 600 },
+        "itemsSummary": { "type": "string", "maxLength": 1500 },
         "itemCount": { "type": "integer" },
         "subtotal": { "type": "number" },
         "discountAmount": { "type": "number" },
@@ -240,7 +240,7 @@
         "editApprovalRequestId": { "type": "string", "maxLength": 128 },
         "editApprovedAt": { "type": "string", "format": "date-time" },
         "editApprovedByName": { "type": "string", "maxLength": 120 },
-        "notes": { "type": "string", "maxLength": 400 },
+        "notes": { "type": "string", "maxLength": 600 },
         "isDeleted": { "type": "boolean" },
         "deletedAt": { "type": "string", "format": "date-time" },
         "deletedAtMs": { "type": "number" },
@@ -340,7 +340,7 @@
         "businessPhone": { "type": "string", "maxLength": 30 },
         "businessAddress": { "type": "string", "maxLength": 400 },
         "businessGstin": { "type": "string", "maxLength": 20 },
-        "businessLogoUrl": { "type": "string", "maxLength": 2000 },
+        "businessLogoUrl": { "type": "string", "maxLength": 500000 },
         "customerName": { "type": "string", "maxLength": 160 },
         "customerPhoneMasked": { "type": "string", "maxLength": 30 },
         "customerAddress": { "type": "string", "maxLength": 400 },
@@ -363,6 +363,7 @@
         "upiId": { "type": "string", "maxLength": 120 },
         "upiName": { "type": "string", "maxLength": 120 },
         "verificationBarcode": { "type": "string", "maxLength": 64 },
+        "enableCustomerItemCounter": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -476,6 +477,8 @@
         "smsEnabled": { "type": "boolean" },
         "smsSenderId": { "type": "string", "maxLength": 12 },
         "smsDltTemplateId": { "type": "string", "maxLength": 64 },
+        "enableStaffItemCounter": { "type": "boolean" },
+        "enableCustomerItemCounter": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "businessId", "ownerUid", "authorizedUids", "paperWidth", "fontSize", "showLogo", "showQrCode", "updatedAt"]
@@ -564,7 +567,7 @@
     },
     "ApprovalRequest": {
       "title": "ApprovalRequest",
-      "description": "Staff request for owner/admin approval on profile changes or bill edits.",
+      "description": "Staff request for owner/admin approval on profile changes, bill edits, or bill deletion.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -572,7 +575,7 @@
         "ownerUid": { "type": "string", "maxLength": 128 },
         "authorizedUids": { "type": "array" },
         "authorizedEmails": { "type": "array" },
-        "requestType": { "type": "string", "enum": ["profile_update", "bill_edit"] },
+        "requestType": { "type": "string", "enum": ["profile_update", "bill_edit", "bill_delete", "stock_update"] },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "consumed"] },
         "requesterUid": { "type": "string", "maxLength": 128 },
         "requesterName": { "type": "string", "maxLength": 120 },
@@ -591,6 +594,14 @@
         "billNumber": { "type": "string", "maxLength": 40 },
         "customerName": { "type": "string", "maxLength": 160 },
         "grandTotal": { "type": "number" },
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 160 },
+        "productCode": { "type": "string", "maxLength": 40 },
+        "currentStock": { "type": "number" },
+        "countedItems": { "type": "number" },
+        "proposedStock": { "type": "number" },
+        "stockUpdateMode": { "type": "string", "enum": ["set", "add"] },
+        "countSummary": { "type": "string", "maxLength": 400 },
         "reason": { "type": "string", "maxLength": 400 },
         "reviewedByUid": { "type": "string", "maxLength": 128 },
         "reviewedByName": { "type": "string", "maxLength": 120 },
@@ -694,7 +705,7 @@
     },
     "/approvalRequests/{requestId}": {
       "schema": { "$ref": "#/entities/ApprovalRequest" },
-      "description": "Staff approval requests for profile updates and bill edits."
+      "description": "Staff approval requests for profile updates, bill edits, and bill deletion."
     }
   }
 }

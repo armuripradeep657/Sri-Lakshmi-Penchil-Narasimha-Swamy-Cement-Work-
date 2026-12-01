@@ -24,9 +24,10 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { maskEmail } from '../lib/e2eCrypto';
 import { SecurityWarningEvent, subscribeSecurityWarnings } from '../lib/securityGuard';
-import { DEFAULT_BUSINESS_LOGO } from '../lib/seedData';
+import { resolveBusinessLogoUrl } from '../lib/seedData';
+import { BrandVideoEmblem } from '../components/BrandVideoEmblem';
 import { PWAInstallButton } from '../components/PWAInstallButton';
-import { tr, translateBusinessName } from '../lib/i18n';
+import { tr, translateBusinessName, translatePersonName } from '../lib/i18n';
 
 const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -349,9 +350,18 @@ export const LoginPage: React.FC = () => {
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-center bg-[radial-gradient(circle_at_50%_30%,#FFFDF7_0%,#F6EEDB_52%,#EAE0C7_100%)] dark:bg-[radial-gradient(circle_at_50%_30%,#241A0D_0%,#171007_55%,#0F0A04_100%)] text-[#3B260F] dark:text-[#FFF4DC] select-none">
-      {/* Sunburst Rays & Floating Golden Dots */}
+      {/* Sunburst Rays, Subtle Animated Background Video & Floating Golden Dots */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
         <div className="absolute inset-0 slp-sunburst-rays" />
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div className="w-[340px] h-[340px] sm:w-[460px] sm:h-[460px] rounded-full overflow-hidden opacity-[0.09] dark:opacity-[0.15] dark:mix-blend-screen [mask-image:radial-gradient(circle,black_46%,transparent_74%)] [-webkit-mask-image:radial-gradient(circle,black_46%,transparent_74%)]">
+            <BrandVideoEmblem
+              fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
+              decorative
+              className="w-full h-full object-cover scale-105"
+            />
+          </div>
+        </div>
         <div className="absolute top-[22%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[300px] h-[300px] sm:w-[380px] sm:h-[380px] rounded-full bg-[radial-gradient(circle,rgba(244,205,112,0.36)_0%,rgba(232,188,88,0.1)_55%,transparent_76%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.22)_0%,rgba(217,154,46,0.06)_55%,transparent_76%)]" />
         {AMBIENT_ORBS.map((orb, idx) => (
           <motion.span
@@ -401,29 +411,29 @@ export const LoginPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-2xl border border-[#E4D6BC] dark:border-[#49361D] bg-[#FFFDF8]/88 dark:bg-[#271C0F]/88 backdrop-blur-xs text-[#4A3114] dark:text-[#FFF1D4] text-xs font-bold shadow-[0_2px_8px_rgba(92,61,24,0.06)] hover:bg-white dark:hover:bg-[#332413] active:scale-95 transition whitespace-nowrap"
             >
               <Languages className="w-3.5 h-3.5 text-[#9A742E] dark:text-[#E5B85C]" />
-              <span>{language === 'te' ? 'English' : 'తెలుగు'}</span>
+              <span>{language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}</span>
             </button>
           </div>
         </div>
 
         {/* Center Content Area */}
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center w-full">
-          {/* Glowing Circular Business Emblem with Concentric Golden Ring */}
-          <div className="relative w-[108px] h-[108px] sm:w-[122px] sm:h-[122px] flex items-center justify-center shrink-0">
+          {/* Top Animated Circular Brand Video Emblem with Concentric Golden Ring */}
+          <div className="relative w-[114px] h-[114px] sm:w-[128px] sm:h-[128px] flex items-center justify-center shrink-0">
             <div
               aria-hidden="true"
-              className="absolute inset-0 rounded-full border border-[#CFA24B]/45 dark:border-[#F5C15C]/30"
+              className="absolute inset-0 rounded-full border border-[#CFA24B]/50 dark:border-[#F5C15C]/35"
             />
             <div
               aria-hidden="true"
-              className="absolute inset-1.5 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.9)_0%,rgba(235,192,98,0.38)_65%,transparent_84%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.3)_0%,rgba(217,154,46,0.1)_65%,transparent_85%)] blur-sm"
+              className="absolute inset-1.5 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.9)_0%,rgba(235,192,98,0.42)_65%,transparent_84%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.32)_0%,rgba(217,154,46,0.1)_65%,transparent_85%)] blur-sm"
             />
-            <div className="relative w-[92px] h-[92px] sm:w-[104px] sm:h-[104px] rounded-full bg-white p-1.5 border-2 border-[#DFB65D] shadow-[0_6px_24px_rgba(176,129,42,0.28)] overflow-hidden">
-              <img
-                src={DEFAULT_BUSINESS_LOGO}
+            <div className="relative w-[98px] h-[98px] sm:w-[110px] sm:h-[110px] rounded-full bg-[#0B0907] border-2 border-[#DFB65D] shadow-[0_8px_28px_rgba(176,129,42,0.38)] overflow-hidden">
+              <BrandVideoEmblem
+                fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
                 alt={brandName}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain"
+                className="w-full h-full object-cover scale-[1.03]"
+                imageClassName="w-full h-full object-contain bg-white p-1.5"
               />
             </div>
           </div>
@@ -500,7 +510,9 @@ export const LoginPage: React.FC = () => {
               {/* Verified User Name (Clean Unboxed Row with Green Shield Check) */}
               <div className="mt-1 flex items-center justify-center gap-1.5 text-xs font-bold tracking-[0.08em] uppercase text-[#5C4426] dark:text-[#DFC9A4]">
                 <ShieldCheck className="w-4 h-4 text-[#16A34A] dark:text-[#4ADE80] shrink-0" />
-                <span className="truncate max-w-[240px]">{activeMpinProfile.displayName}</span>
+                <span className="truncate max-w-[240px]">
+                  {translatePersonName(activeMpinProfile.displayName, language)}
+                </span>
               </div>
 
               {/* Multi-Account Switcher (ONLY if 2+ saved MPIN accounts exist on this device) */}
@@ -525,7 +537,7 @@ export const LoginPage: React.FC = () => {
                             : 'bg-[#FFFDF8]/85 dark:bg-[#271C0F]/85 text-[#5C3D1E] dark:text-[#DFC9A4] border-[#DFC9A1] dark:border-[#49361D]'
                         }`}
                       >
-                        {prof.displayName}
+                        {translatePersonName(prof.displayName, language)}
                       </button>
                     );
                   })}

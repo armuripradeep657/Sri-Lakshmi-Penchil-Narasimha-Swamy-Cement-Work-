@@ -44,7 +44,13 @@ service cloud.firestore {
     }
 
     function isBootAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'armuripradeepkumar@gmail.com';
+      return isVerifiedUser() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in [
+          'armuripradeepkumar@gmail.com',
+          'armuruprasad@gmail.com'
+        ];
     }
 
     function isAdmin() {
@@ -77,7 +83,7 @@ service cloud.firestore {
     }
 
     function hasValidAuthorizedEmails(data) {
-      return !('authorizedEmails' in data) || (
+      return !('authorizedEmails' in data) || data.authorizedEmails == null || (
         data.authorizedEmails is list &&
         data.authorizedEmails.size() <= 25 &&
         (data.authorizedEmails.size() == 0 || (data.authorizedEmails[0] is string && data.authorizedEmails[0].size() <= 160))
@@ -89,7 +95,7 @@ service cloud.firestore {
         isAuthorizedSessionUser() && (
           docData.ownerUid == request.auth.uid ||
           (docData.authorizedUids is list && request.auth.uid in docData.authorizedUids) ||
-          (isVerifiedUser() && 'authorizedEmails' in docData && docData.authorizedEmails is list && request.auth.token.email in docData.authorizedEmails)
+          (isVerifiedUser() && 'email' in request.auth.token && 'authorizedEmails' in docData && docData.authorizedEmails is list && request.auth.token.email in docData.authorizedEmails)
         )
       );
     }
@@ -97,6 +103,13 @@ service cloud.firestore {
     function businessExists(businessId) {
       return isValidId(businessId) &&
         exists(/databases/$(database)/documents/businesses/$(businessId));
+    }
+
+    function isBusinessOwner(businessId) {
+      return isAuthorizedSessionUser() &&
+        isValidId(businessId) &&
+        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid;
     }
 
     function isSameBusinessActiveUser(targetBusinessId) {
@@ -108,7 +121,7 @@ service cloud.firestore {
     }
 
     function isBusinessMember(businessId) {
-      return isBootAdmin() || (
+      return isBootAdmin() || isBusinessOwner(businessId) || (
         isValidId(businessId) &&
         isSignedIn() &&
         (isVerifiedUser() || request.auth.token.firebase.sign_in_provider == 'password') &&
@@ -119,9 +132,17 @@ service cloud.firestore {
     }
 
     function isBusinessAdmin(businessId) {
-      return isBootAdmin() || (
+      return isBootAdmin() || isBusinessOwner(businessId) || (
         isAdmin() &&
         isBusinessMember(businessId)
+      );
+    }
+
+    function isProductManager(businessId) {
+      return isBusinessAdmin(businessId) || (
+        isBusinessMember(businessId) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.canManageProducts == true
       );
     }
 
@@ -132,18 +153,18 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'name', 'proprietor', 'address', 'phone', 'gstin', 'currency', 'taxEnabled', 'defaultTaxRate', 'billPrefix', 'nextBillNumber', 'logoUrl', 'ownerUid', 'ownerEmail', 'authorizedUids', 'authorizedEmails', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
-        (!('proprietor' in data) || (data.proprietor is string && data.proprietor.size() <= 120)) &&
-        (!('address' in data) || (data.address is string && data.address.size() <= 400)) &&
-        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
-        (!('gstin' in data) || (data.gstin is string && data.gstin.size() <= 20)) &&
-        (!('currency' in data) || (data.currency is string && data.currency.size() <= 10)) &&
-        (!('taxEnabled' in data) || data.taxEnabled is bool) &&
-        (!('defaultTaxRate' in data) || (data.defaultTaxRate is number && data.defaultTaxRate >= 0 && data.defaultTaxRate <= 100)) &&
-        (!('billPrefix' in data) || (data.billPrefix is string && data.billPrefix.size() <= 20)) &&
-        (!('nextBillNumber' in data) || (data.nextBillNumber is int && data.nextBillNumber >= 1)) &&
-        (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() <= 500000)) &&
+        (!('proprietor' in data) || data.proprietor == null || (data.proprietor is string && data.proprietor.size() <= 120)) &&
+        (!('address' in data) || data.address == null || (data.address is string && data.address.size() <= 400)) &&
+        (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('gstin' in data) || data.gstin == null || (data.gstin is string && data.gstin.size() <= 20)) &&
+        (!('currency' in data) || data.currency == null || (data.currency is string && data.currency.size() <= 10)) &&
+        (!('taxEnabled' in data) || data.taxEnabled == null || data.taxEnabled is bool) &&
+        (!('defaultTaxRate' in data) || data.defaultTaxRate == null || (data.defaultTaxRate is number && data.defaultTaxRate >= 0 && data.defaultTaxRate <= 100)) &&
+        (!('billPrefix' in data) || data.billPrefix == null || (data.billPrefix is string && data.billPrefix.size() <= 20)) &&
+        (!('nextBillNumber' in data) || data.nextBillNumber == null || (data.nextBillNumber is int && data.nextBillNumber >= 1)) &&
+        (!('logoUrl' in data) || data.logoUrl == null || (data.logoUrl is string && data.logoUrl.size() <= 500000)) &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
-        (!('ownerEmail' in data) || (data.ownerEmail is string && data.ownerEmail.size() <= 160)) &&
+        (!('ownerEmail' in data) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 160)) &&
         hasValidAuthorizedUids(data) &&
         hasValidAuthorizedEmails(data) &&
         data.createdAt is timestamp &&
@@ -181,29 +202,29 @@ service cloud.firestore {
         data.keys().hasOnly(['uid', 'email', 'authEmail', 'username', 'displayName', 'role', 'status', 'businessId', 'ownerUid', 'authorizedUids', 'inviteId', 'canEditBills', 'canCancelBills', 'canViewReports', 'canManageProducts', 'phoneNumber', 'photoDataUrl', 'mpinHash', 'mpinSalt', 'mpinEnabled', 'mpinUpdatedAt', 'passwordHash', 'passwordSalt', 'passwordEnabled', 'passwordUpdatedAt', 'createdAt', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
-        (!('authEmail' in data) || (data.authEmail is string && data.authEmail.size() <= 160)) &&
-        (!('username' in data) || (data.username is string && data.username.size() <= 40)) &&
+        (!('authEmail' in data) || data.authEmail == null || (data.authEmail is string && data.authEmail.size() <= 160)) &&
+        (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 40)) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.role in ['admin', 'cashier'] &&
         data.status in ['active', 'disabled', 'revoked'] &&
         isValidId(data.businessId) &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
         hasValidAuthorizedUids(data) &&
-        (!('inviteId' in data) || isValidId(data.inviteId)) &&
-        (!('canEditBills' in data) || data.canEditBills is bool) &&
-        (!('canCancelBills' in data) || data.canCancelBills is bool) &&
-        (!('canViewReports' in data) || data.canViewReports is bool) &&
-        (!('canManageProducts' in data) || data.canManageProducts is bool) &&
-        (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
-        (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 120000)) &&
-        (!('mpinHash' in data) || (data.mpinHash is string && data.mpinHash.size() <= 160)) &&
-        (!('mpinSalt' in data) || (data.mpinSalt is string && data.mpinSalt.size() <= 80)) &&
-        (!('mpinEnabled' in data) || data.mpinEnabled is bool) &&
-        (!('mpinUpdatedAt' in data) || data.mpinUpdatedAt is timestamp) &&
-        (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 160)) &&
-        (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 80)) &&
-        (!('passwordEnabled' in data) || data.passwordEnabled is bool) &&
-        (!('passwordUpdatedAt' in data) || data.passwordUpdatedAt is timestamp) &&
+        (!('inviteId' in data) || data.inviteId == null || isValidId(data.inviteId)) &&
+        (!('canEditBills' in data) || data.canEditBills == null || data.canEditBills is bool) &&
+        (!('canCancelBills' in data) || data.canCancelBills == null || data.canCancelBills is bool) &&
+        (!('canViewReports' in data) || data.canViewReports == null || data.canViewReports is bool) &&
+        (!('canManageProducts' in data) || data.canManageProducts == null || data.canManageProducts is bool) &&
+        (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
+        (!('photoDataUrl' in data) || data.photoDataUrl == null || (data.photoDataUrl is string && data.photoDataUrl.size() <= 120000)) &&
+        (!('mpinHash' in data) || data.mpinHash == null || (data.mpinHash is string && data.mpinHash.size() <= 160)) &&
+        (!('mpinSalt' in data) || data.mpinSalt == null || (data.mpinSalt is string && data.mpinSalt.size() <= 80)) &&
+        (!('mpinEnabled' in data) || data.mpinEnabled == null || data.mpinEnabled is bool) &&
+        (!('mpinUpdatedAt' in data) || data.mpinUpdatedAt == null || data.mpinUpdatedAt is timestamp) &&
+        (!('passwordHash' in data) || data.passwordHash == null || (data.passwordHash is string && data.passwordHash.size() <= 160)) &&
+        (!('passwordSalt' in data) || data.passwordSalt == null || (data.passwordSalt is string && data.passwordSalt.size() <= 80)) &&
+        (!('passwordEnabled' in data) || data.passwordEnabled == null || data.passwordEnabled is bool) &&
+        (!('passwordUpdatedAt' in data) || data.passwordUpdatedAt == null || data.passwordUpdatedAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -272,24 +293,24 @@ service cloud.firestore {
         hasValidAuthorizedEmails(data) &&
         data.productCode is string && data.productCode.size() >= 1 && data.productCode.size() <= 40 &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
-        (!('nameTe' in data) || (data.nameTe is string && data.nameTe.size() <= 160)) &&
+        (!('nameTe' in data) || data.nameTe == null || (data.nameTe is string && data.nameTe.size() <= 160)) &&
         data.category is string && data.category.size() >= 1 && data.category.size() <= 120 &&
-        (!('barcode' in data) || (data.barcode is string && data.barcode.size() <= 80)) &&
+        (!('barcode' in data) || data.barcode == null || (data.barcode is string && data.barcode.size() <= 80)) &&
         data.purchasePrice is number && data.purchasePrice >= 0 &&
         data.sellingPrice is number && data.sellingPrice >= 0 &&
         data.stock is number && data.stock >= -100000 &&
-        (!('lowStockThreshold' in data) || (data.lowStockThreshold is number && data.lowStockThreshold >= 0)) &&
+        (!('lowStockThreshold' in data) || data.lowStockThreshold == null || (data.lowStockThreshold is number && data.lowStockThreshold >= 0)) &&
         data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100 &&
-        (!('unit' in data) || (data.unit is string && data.unit.size() <= 40)) &&
-        (!('variantsSummary' in data) || (data.variantsSummary is string && data.variantsSummary.size() <= 1000)) &&
-        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
-        (!('description' in data) || (data.description is string && data.description.size() <= 600)) &&
-        (!('isDeleted' in data) || data.isDeleted is bool) &&
-        (!('deletedAt' in data) || data.deletedAt is timestamp) &&
-        (!('deletedAtMs' in data) || data.deletedAtMs is number) &&
-        (!('deleteExpiresAtMs' in data) || data.deleteExpiresAtMs is number) &&
-        (!('deletedByUid' in data) || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
-        (!('deletedByName' in data) || (data.deletedByName is string && data.deletedByName.size() <= 120)) &&
+        (!('unit' in data) || data.unit == null || (data.unit is string && data.unit.size() <= 40)) &&
+        (!('variantsSummary' in data) || data.variantsSummary == null || (data.variantsSummary is string && data.variantsSummary.size() <= 1000)) &&
+        (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 600)) &&
+        (!('isDeleted' in data) || data.isDeleted == null || data.isDeleted is bool) &&
+        (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is timestamp) &&
+        (!('deletedAtMs' in data) || data.deletedAtMs == null || data.deletedAtMs is number) &&
+        (!('deleteExpiresAtMs' in data) || data.deleteExpiresAtMs == null || data.deleteExpiresAtMs is number) &&
+        (!('deletedByUid' in data) || data.deletedByUid == null || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
+        (!('deletedByName' in data) || data.deletedByName == null || (data.deletedByName is string && data.deletedByName.size() <= 120)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -303,13 +324,13 @@ service cloud.firestore {
         hasValidAuthorizedUids(data) &&
         hasValidAuthorizedEmails(data) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
-        (!('mobile' in data) || (data.mobile is string && data.mobile.size() <= 30)) &&
-        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
-        (!('address' in data) || (data.address is string && data.address.size() <= 400)) &&
+        (!('mobile' in data) || data.mobile == null || (data.mobile is string && data.mobile.size() <= 30)) &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+        (!('address' in data) || data.address == null || (data.address is string && data.address.size() <= 400)) &&
         data.totalPurchases is number && data.totalPurchases >= 0 &&
         data.outstandingBalance is number && data.outstandingBalance >= 0 &&
-        (!('billCount' in data) || (data.billCount is int && data.billCount >= 0)) &&
-        (!('lastPurchaseAt' in data) || data.lastPurchaseAt is timestamp) &&
+        (!('billCount' in data) || data.billCount == null || (data.billCount is int && data.billCount >= 0)) &&
+        (!('lastPurchaseAt' in data) || data.lastPurchaseAt == null || data.lastPurchaseAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -323,48 +344,48 @@ service cloud.firestore {
         hasValidAuthorizedUids(data) &&
         hasValidAuthorizedEmails(data) &&
         data.billNumber is string && data.billNumber.size() >= 1 && data.billNumber.size() <= 40 &&
-        (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
+        (!('customerId' in data) || data.customerId == null || (data.customerId is string && data.customerId.size() <= 128)) &&
         data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 160 &&
-        (!('customerMobile' in data) || (data.customerMobile is string && data.customerMobile.size() <= 30)) &&
-        (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 400)) &&
-        (!('itemsSummary' in data) || (data.itemsSummary is string && data.itemsSummary.size() <= 600)) &&
-        data.itemCount is int && data.itemCount >= 1 &&
+        (!('customerMobile' in data) || data.customerMobile == null || (data.customerMobile is string && data.customerMobile.size() <= 30)) &&
+        (!('customerAddress' in data) || data.customerAddress == null || (data.customerAddress is string && data.customerAddress.size() <= 400)) &&
+        (!('itemsSummary' in data) || data.itemsSummary == null || (data.itemsSummary is string && data.itemsSummary.size() <= 1500)) &&
+        data.itemCount is number && data.itemCount >= 0 &&
         data.subtotal is number && data.subtotal >= 0 &&
         data.discountAmount is number && data.discountAmount >= 0 &&
         data.taxableAmount is number && data.taxableAmount >= 0 &&
         data.gstType in ['NONE', 'CGST_SGST', 'IGST'] &&
-        (!('cgstAmount' in data) || (data.cgstAmount is number && data.cgstAmount >= 0)) &&
-        (!('sgstAmount' in data) || (data.sgstAmount is number && data.sgstAmount >= 0)) &&
-        (!('igstAmount' in data) || (data.igstAmount is number && data.igstAmount >= 0)) &&
+        (!('cgstAmount' in data) || data.cgstAmount == null || (data.cgstAmount is number && data.cgstAmount >= 0)) &&
+        (!('sgstAmount' in data) || data.sgstAmount == null || (data.sgstAmount is number && data.sgstAmount >= 0)) &&
+        (!('igstAmount' in data) || data.igstAmount == null || (data.igstAmount is number && data.igstAmount >= 0)) &&
         data.totalTax is number && data.totalTax >= 0 &&
-        (!('labourCharge' in data) || (data.labourCharge is number && data.labourCharge >= 0)) &&
-        (!('labourRatePerPiece' in data) || (data.labourRatePerPiece is number && data.labourRatePerPiece >= 0)) &&
-        (!('autoCharge' in data) || (data.autoCharge is number && data.autoCharge >= 0)) &&
+        (!('labourCharge' in data) || data.labourCharge == null || (data.labourCharge is number && data.labourCharge >= 0)) &&
+        (!('labourRatePerPiece' in data) || data.labourRatePerPiece == null || (data.labourRatePerPiece is number && data.labourRatePerPiece >= 0)) &&
+        (!('autoCharge' in data) || data.autoCharge == null || (data.autoCharge is number && data.autoCharge >= 0)) &&
         data.grandTotal is number && data.grandTotal >= 0 &&
         data.amountPaid is number && data.amountPaid >= 0 &&
         data.pendingBalance is number && data.pendingBalance >= 0 &&
         data.paymentMethod in ['Cash', 'UPI', 'Bank Transfer', 'Other', 'Unpaid'] &&
         data.paymentStatus in ['paid', 'partial', 'pending', 'cancelled', 'refunded'] &&
         data.billStatus in ['active', 'cancelled', 'refunded'] &&
-        isValidId(data.publicToken) && data.publicToken.size() >= 16 &&
+        data.publicToken is string && data.publicToken.size() <= 128 &&
         data.publicLinkRevoked is bool &&
-        (!('verificationBarcode' in data) || (data.verificationBarcode is string && data.verificationBarcode.size() >= 6 && data.verificationBarcode.size() <= 64)) &&
+        (!('verificationBarcode' in data) || data.verificationBarcode == null || (data.verificationBarcode is string && data.verificationBarcode.size() <= 64)) &&
         data.createdByUid is string && data.createdByUid.size() <= 128 &&
-        data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120 &&
-        (!('editedByUid' in data) || (data.editedByUid is string && data.editedByUid.size() <= 128)) &&
-        (!('editedByName' in data) || (data.editedByName is string && data.editedByName.size() <= 120)) &&
-        (!('editedAt' in data) || data.editedAt is timestamp) &&
-        (!('editApprovedForUid' in data) || (data.editApprovedForUid is string && data.editApprovedForUid.size() <= 128)) &&
-        (!('editApprovalRequestId' in data) || (data.editApprovalRequestId is string && data.editApprovalRequestId.size() <= 128)) &&
-        (!('editApprovedAt' in data) || data.editApprovedAt is timestamp) &&
-        (!('editApprovedByName' in data) || (data.editApprovedByName is string && data.editApprovedByName.size() <= 120)) &&
-        (!('notes' in data) || (data.notes is string && data.notes.size() <= 400)) &&
-        (!('isDeleted' in data) || data.isDeleted is bool) &&
-        (!('deletedAt' in data) || data.deletedAt is timestamp) &&
-        (!('deletedAtMs' in data) || data.deletedAtMs is number) &&
-        (!('deleteExpiresAtMs' in data) || data.deleteExpiresAtMs is number) &&
-        (!('deletedByUid' in data) || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
-        (!('deletedByName' in data) || (data.deletedByName is string && data.deletedByName.size() <= 120)) &&
+        data.createdByName is string && data.createdByName.size() <= 120 &&
+        (!('editedByUid' in data) || data.editedByUid == null || (data.editedByUid is string && data.editedByUid.size() <= 128)) &&
+        (!('editedByName' in data) || data.editedByName == null || (data.editedByName is string && data.editedByName.size() <= 120)) &&
+        (!('editedAt' in data) || data.editedAt == null || data.editedAt is timestamp) &&
+        (!('editApprovedForUid' in data) || data.editApprovedForUid == null || (data.editApprovedForUid is string && data.editApprovedForUid.size() <= 128)) &&
+        (!('editApprovalRequestId' in data) || data.editApprovalRequestId == null || (data.editApprovalRequestId is string && data.editApprovalRequestId.size() <= 128)) &&
+        (!('editApprovedAt' in data) || data.editApprovedAt == null || data.editApprovedAt is timestamp) &&
+        (!('editApprovedByName' in data) || data.editApprovedByName == null || (data.editApprovedByName is string && data.editApprovedByName.size() <= 120)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 600)) &&
+        (!('isDeleted' in data) || data.isDeleted == null || data.isDeleted is bool) &&
+        (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is timestamp) &&
+        (!('deletedAtMs' in data) || data.deletedAtMs == null || data.deletedAtMs is number) &&
+        (!('deleteExpiresAtMs' in data) || data.deleteExpiresAtMs == null || data.deleteExpiresAtMs is number) &&
+        (!('deletedByUid' in data) || data.deletedByUid == null || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
+        (!('deletedByName' in data) || data.deletedByName == null || (data.deletedByName is string && data.deletedByName.size() <= 120)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -437,41 +458,42 @@ service cloud.firestore {
 
     function isValidPublicInvoice(data) {
       return data.keys().hasAll(['token', 'businessId', 'ownerUid', 'revoked', 'invoiceNumber', 'businessName', 'customerName', 'grandTotal', 'paymentStatus', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['token', 'billId', 'businessId', 'ownerUid', 'revoked', 'invoiceNumber', 'issuedAtIso', 'businessName', 'businessPhone', 'businessAddress', 'businessGstin', 'businessLogoUrl', 'customerName', 'customerPhoneMasked', 'customerAddress', 'itemsSummary', 'itemsJson', 'subtotal', 'discountAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax', 'labourCharge', 'labourRatePerPiece', 'autoCharge', 'grandTotal', 'amountPaid', 'pendingBalance', 'paymentMethod', 'paymentStatus', 'upiId', 'upiName', 'verificationBarcode', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['token', 'billId', 'businessId', 'ownerUid', 'revoked', 'invoiceNumber', 'issuedAtIso', 'businessName', 'businessPhone', 'businessAddress', 'businessGstin', 'businessLogoUrl', 'customerName', 'customerPhoneMasked', 'customerAddress', 'itemsSummary', 'itemsJson', 'subtotal', 'discountAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax', 'labourCharge', 'labourRatePerPiece', 'autoCharge', 'grandTotal', 'amountPaid', 'pendingBalance', 'paymentMethod', 'paymentStatus', 'upiId', 'upiName', 'verificationBarcode', 'enableCustomerItemCounter', 'createdAt', 'updatedAt']) &&
         isValidId(data.token) && data.token.size() >= 16 &&
-        (!('billId' in data) || isValidId(data.billId)) &&
+        (!('billId' in data) || data.billId == null || isValidId(data.billId)) &&
         isValidId(data.businessId) &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
         data.revoked is bool &&
         data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 40 &&
-        (!('issuedAtIso' in data) || (data.issuedAtIso is string && data.issuedAtIso.size() <= 60)) &&
+        (!('issuedAtIso' in data) || data.issuedAtIso == null || (data.issuedAtIso is string && data.issuedAtIso.size() <= 60)) &&
         data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 160 &&
-        (!('businessPhone' in data) || (data.businessPhone is string && data.businessPhone.size() <= 30)) &&
-        (!('businessAddress' in data) || (data.businessAddress is string && data.businessAddress.size() <= 400)) &&
-        (!('businessGstin' in data) || (data.businessGstin is string && data.businessGstin.size() <= 20)) &&
-        (!('businessLogoUrl' in data) || (data.businessLogoUrl is string && data.businessLogoUrl.size() <= 500000)) &&
+        (!('businessPhone' in data) || data.businessPhone == null || (data.businessPhone is string && data.businessPhone.size() <= 30)) &&
+        (!('businessAddress' in data) || data.businessAddress == null || (data.businessAddress is string && data.businessAddress.size() <= 400)) &&
+        (!('businessGstin' in data) || data.businessGstin == null || (data.businessGstin is string && data.businessGstin.size() <= 20)) &&
+        (!('businessLogoUrl' in data) || data.businessLogoUrl == null || (data.businessLogoUrl is string && data.businessLogoUrl.size() <= 500000)) &&
         data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 160 &&
-        (!('customerPhoneMasked' in data) || (data.customerPhoneMasked is string && data.customerPhoneMasked.size() <= 30)) &&
-        (!('customerAddress' in data) || (data.customerAddress is string && data.customerAddress.size() <= 400)) &&
-        (!('itemsSummary' in data) || (data.itemsSummary is string && data.itemsSummary.size() <= 1500)) &&
-        (!('itemsJson' in data) || (data.itemsJson is string && data.itemsJson.size() <= 8000)) &&
-        (!('subtotal' in data) || data.subtotal is number) &&
-        (!('discountAmount' in data) || data.discountAmount is number) &&
-        (!('cgstAmount' in data) || data.cgstAmount is number) &&
-        (!('sgstAmount' in data) || data.sgstAmount is number) &&
-        (!('igstAmount' in data) || data.igstAmount is number) &&
-        (!('totalTax' in data) || data.totalTax is number) &&
-        (!('labourCharge' in data) || (data.labourCharge is number && data.labourCharge >= 0)) &&
-        (!('labourRatePerPiece' in data) || (data.labourRatePerPiece is number && data.labourRatePerPiece >= 0)) &&
-        (!('autoCharge' in data) || (data.autoCharge is number && data.autoCharge >= 0)) &&
+        (!('customerPhoneMasked' in data) || data.customerPhoneMasked == null || (data.customerPhoneMasked is string && data.customerPhoneMasked.size() <= 30)) &&
+        (!('customerAddress' in data) || data.customerAddress == null || (data.customerAddress is string && data.customerAddress.size() <= 400)) &&
+        (!('itemsSummary' in data) || data.itemsSummary == null || (data.itemsSummary is string && data.itemsSummary.size() <= 1500)) &&
+        (!('itemsJson' in data) || data.itemsJson == null || (data.itemsJson is string && data.itemsJson.size() <= 8000)) &&
+        (!('subtotal' in data) || data.subtotal == null || data.subtotal is number) &&
+        (!('discountAmount' in data) || data.discountAmount == null || data.discountAmount is number) &&
+        (!('cgstAmount' in data) || data.cgstAmount == null || data.cgstAmount is number) &&
+        (!('sgstAmount' in data) || data.sgstAmount == null || data.sgstAmount is number) &&
+        (!('igstAmount' in data) || data.igstAmount == null || data.igstAmount is number) &&
+        (!('totalTax' in data) || data.totalTax == null || data.totalTax is number) &&
+        (!('labourCharge' in data) || data.labourCharge == null || (data.labourCharge is number && data.labourCharge >= 0)) &&
+        (!('labourRatePerPiece' in data) || data.labourRatePerPiece == null || (data.labourRatePerPiece is number && data.labourRatePerPiece >= 0)) &&
+        (!('autoCharge' in data) || data.autoCharge == null || (data.autoCharge is number && data.autoCharge >= 0)) &&
         data.grandTotal is number && data.grandTotal >= 0 &&
-        (!('amountPaid' in data) || data.amountPaid is number) &&
-        (!('pendingBalance' in data) || data.pendingBalance is number) &&
-        (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 40)) &&
+        (!('amountPaid' in data) || data.amountPaid == null || data.amountPaid is number) &&
+        (!('pendingBalance' in data) || data.pendingBalance == null || data.pendingBalance is number) &&
+        (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() <= 40)) &&
         data.paymentStatus in ['paid', 'partial', 'pending', 'cancelled', 'refunded'] &&
-        (!('upiId' in data) || (data.upiId is string && data.upiId.size() <= 120)) &&
-        (!('upiName' in data) || (data.upiName is string && data.upiName.size() <= 120)) &&
-        (!('verificationBarcode' in data) || (data.verificationBarcode is string && data.verificationBarcode.size() >= 6 && data.verificationBarcode.size() <= 64)) &&
+        (!('upiId' in data) || data.upiId == null || (data.upiId is string && data.upiId.size() <= 120)) &&
+        (!('upiName' in data) || data.upiName == null || (data.upiName is string && data.upiName.size() <= 120)) &&
+        (!('verificationBarcode' in data) || data.verificationBarcode == null || (data.verificationBarcode is string && data.verificationBarcode.size() <= 64)) &&
+        (!('enableCustomerItemCounter' in data) || data.enableCustomerItemCounter == null || data.enableCustomerItemCounter is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -508,8 +530,8 @@ service cloud.firestore {
         data.upiId is string && data.upiId.size() <= 120 &&
         data.accountHolderName is string && data.accountHolderName.size() <= 120 &&
         data.businessName is string && data.businessName.size() <= 160 &&
-        (!('paymentDescription' in data) || (data.paymentDescription is string && data.paymentDescription.size() <= 160)) &&
-        (!('uploadedQrDataUrl' in data) || (data.uploadedQrDataUrl is string && data.uploadedQrDataUrl.size() <= 300000)) &&
+        (!('paymentDescription' in data) || data.paymentDescription == null || (data.paymentDescription is string && data.paymentDescription.size() <= 160)) &&
+        (!('uploadedQrDataUrl' in data) || data.uploadedQrDataUrl == null || (data.uploadedQrDataUrl is string && data.uploadedQrDataUrl.size() <= 300000)) &&
         data.activeMode in ['generated', 'uploaded'] &&
         data.updatedAt is timestamp;
     }
@@ -525,12 +547,12 @@ service cloud.firestore {
         data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
         data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
         data.type in ['bill', 'payment', 'low_stock', 'customer', 'settings', 'device', 'cancellation', 'refund', 'approval_request', 'approval_decision', 'security_alert'] &&
-        (!('relatedRecordType' in data) || (data.relatedRecordType is string && data.relatedRecordType.size() <= 60)) &&
-        (!('relatedRecordId' in data) || (data.relatedRecordId is string && data.relatedRecordId.size() <= 128)) &&
-        (!('billNumber' in data) || (data.billNumber is string && data.billNumber.size() <= 40)) &&
-        (!('amount' in data) || data.amount is number) &&
-        (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 160)) &&
-        (!('creatorName' in data) || (data.creatorName is string && data.creatorName.size() <= 120)) &&
+        (!('relatedRecordType' in data) || data.relatedRecordType == null || (data.relatedRecordType is string && data.relatedRecordType.size() <= 60)) &&
+        (!('relatedRecordId' in data) || data.relatedRecordId == null || (data.relatedRecordId is string && data.relatedRecordId.size() <= 128)) &&
+        (!('billNumber' in data) || data.billNumber == null || (data.billNumber is string && data.billNumber.size() <= 40)) &&
+        (!('amount' in data) || data.amount == null || data.amount is number) &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 160)) &&
+        (!('creatorName' in data) || data.creatorName == null || (data.creatorName is string && data.creatorName.size() <= 120)) &&
         data.isRead is bool &&
         data.createdAt is timestamp;
     }
@@ -545,19 +567,19 @@ service cloud.firestore {
         hasValidAuthorizedEmails(data) &&
         data.channel in ['whatsapp', 'sms'] &&
         data.recipientMobile is string && data.recipientMobile.size() <= 30 &&
-        (!('billId' in data) || (data.billId is string && data.billId.size() <= 128)) &&
+        (!('billId' in data) || data.billId == null || (data.billId is string && data.billId.size() <= 128)) &&
         data.billNumber is string && data.billNumber.size() >= 1 && data.billNumber.size() <= 40 &&
-        (!('messageBody' in data) || (data.messageBody is string && data.messageBody.size() <= 1000)) &&
+        (!('messageBody' in data) || data.messageBody == null || (data.messageBody is string && data.messageBody.size() <= 1000)) &&
         data.status in ['sent', 'opened_share_screen', 'queued', 'failed'] &&
-        (!('providerMessageId' in data) || (data.providerMessageId is string && data.providerMessageId.size() <= 160)) &&
-        (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 400)) &&
+        (!('providerMessageId' in data) || data.providerMessageId == null || (data.providerMessageId is string && data.providerMessageId.size() <= 160)) &&
+        (!('errorMessage' in data) || data.errorMessage == null || (data.errorMessage is string && data.errorMessage.size() <= 400)) &&
         data.sentByUid is string && data.sentByUid.size() <= 128 &&
         data.createdAt is timestamp;
     }
 
     function isValidBusinessSettings(data) {
       return data.keys().hasAll(['id', 'businessId', 'ownerUid', 'authorizedUids', 'paperWidth', 'fontSize', 'showLogo', 'showQrCode', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'businessId', 'ownerUid', 'authorizedUids', 'authorizedEmails', 'paperWidth', 'fontSize', 'showLogo', 'showThermalLogo', 'showQrCode', 'footerMessage', 'invoiceNotes', 'whatsappEnabled', 'autoWhatsAppThankYou', 'smsEnabled', 'smsSenderId', 'smsDltTemplateId', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'businessId', 'ownerUid', 'authorizedUids', 'authorizedEmails', 'paperWidth', 'fontSize', 'showLogo', 'showThermalLogo', 'showQrCode', 'footerMessage', 'invoiceNotes', 'whatsappEnabled', 'autoWhatsAppThankYou', 'smsEnabled', 'smsSenderId', 'smsDltTemplateId', 'enableStaffItemCounter', 'enableCustomerItemCounter', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.businessId) &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
@@ -566,15 +588,17 @@ service cloud.firestore {
         data.paperWidth in ['58mm', '80mm'] &&
         data.fontSize in ['sm', 'md', 'lg'] &&
         data.showLogo is bool &&
-        (!('showThermalLogo' in data) || data.showThermalLogo is bool) &&
+        (!('showThermalLogo' in data) || data.showThermalLogo == null || data.showThermalLogo is bool) &&
         data.showQrCode is bool &&
-        (!('footerMessage' in data) || (data.footerMessage is string && data.footerMessage.size() <= 240)) &&
-        (!('invoiceNotes' in data) || (data.invoiceNotes is string && data.invoiceNotes.size() <= 400)) &&
-        (!('whatsappEnabled' in data) || data.whatsappEnabled is bool) &&
-        (!('autoWhatsAppThankYou' in data) || data.autoWhatsAppThankYou is bool) &&
-        (!('smsEnabled' in data) || data.smsEnabled is bool) &&
-        (!('smsSenderId' in data) || (data.smsSenderId is string && data.smsSenderId.size() <= 12)) &&
-        (!('smsDltTemplateId' in data) || (data.smsDltTemplateId is string && data.smsDltTemplateId.size() <= 64)) &&
+        (!('footerMessage' in data) || data.footerMessage == null || (data.footerMessage is string && data.footerMessage.size() <= 240)) &&
+        (!('invoiceNotes' in data) || data.invoiceNotes == null || (data.invoiceNotes is string && data.invoiceNotes.size() <= 400)) &&
+        (!('whatsappEnabled' in data) || data.whatsappEnabled == null || data.whatsappEnabled is bool) &&
+        (!('autoWhatsAppThankYou' in data) || data.autoWhatsAppThankYou == null || data.autoWhatsAppThankYou is bool) &&
+        (!('smsEnabled' in data) || data.smsEnabled == null || data.smsEnabled is bool) &&
+        (!('smsSenderId' in data) || data.smsSenderId == null || (data.smsSenderId is string && data.smsSenderId.size() <= 12)) &&
+        (!('smsDltTemplateId' in data) || data.smsDltTemplateId == null || (data.smsDltTemplateId is string && data.smsDltTemplateId.size() <= 64)) &&
+        (!('enableStaffItemCounter' in data) || data.enableStaffItemCounter == null || data.enableStaffItemCounter is bool) &&
+        (!('enableCustomerItemCounter' in data) || data.enableCustomerItemCounter == null || data.enableCustomerItemCounter is bool) &&
         data.updatedAt is timestamp;
     }
 
@@ -644,8 +668,9 @@ service cloud.firestore {
           'requestType', 'status', 'requesterUid', 'requesterName', 'requesterEmail',
           'currentDisplayName', 'currentPhoneNumber', 'currentUsername', 'currentEmail', 'currentPhotoDataUrl',
           'proposedDisplayName', 'proposedPhoneNumber', 'proposedUsername', 'proposedEmail', 'proposedPhotoDataUrl',
-          'billId', 'billNumber', 'customerName', 'grandTotal', 'reason',
-          'reviewedByUid', 'reviewedByName', 'reviewedAt', 'decisionNote', 'consumedAt',
+          'billId', 'billNumber', 'customerName', 'grandTotal',
+          'productId', 'productName', 'productCode', 'currentStock', 'countedItems', 'proposedStock', 'stockUpdateMode', 'countSummary',
+          'reason', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'decisionNote', 'consumedAt',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.id) &&
@@ -653,31 +678,39 @@ service cloud.firestore {
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
         hasValidAuthorizedUids(data) &&
         hasValidAuthorizedEmails(data) &&
-        data.requestType in ['profile_update', 'bill_edit'] &&
+        data.requestType in ['profile_update', 'bill_edit', 'bill_delete', 'stock_update'] &&
         data.status in ['pending', 'approved', 'rejected', 'consumed'] &&
         isValidId(data.requesterUid) &&
         data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120 &&
-        (!('requesterEmail' in data) || (data.requesterEmail is string && data.requesterEmail.size() <= 160)) &&
-        (!('currentDisplayName' in data) || (data.currentDisplayName is string && data.currentDisplayName.size() <= 120)) &&
-        (!('currentPhoneNumber' in data) || (data.currentPhoneNumber is string && data.currentPhoneNumber.size() <= 30)) &&
-        (!('currentUsername' in data) || (data.currentUsername is string && data.currentUsername.size() <= 40)) &&
-        (!('currentEmail' in data) || (data.currentEmail is string && data.currentEmail.size() <= 160)) &&
-        (!('currentPhotoDataUrl' in data) || (data.currentPhotoDataUrl is string && data.currentPhotoDataUrl.size() <= 120000)) &&
-        (!('proposedDisplayName' in data) || (data.proposedDisplayName is string && data.proposedDisplayName.size() <= 120)) &&
-        (!('proposedPhoneNumber' in data) || (data.proposedPhoneNumber is string && data.proposedPhoneNumber.size() <= 30)) &&
-        (!('proposedUsername' in data) || (data.proposedUsername is string && data.proposedUsername.size() <= 40)) &&
-        (!('proposedEmail' in data) || (data.proposedEmail is string && data.proposedEmail.size() <= 160)) &&
-        (!('proposedPhotoDataUrl' in data) || (data.proposedPhotoDataUrl is string && data.proposedPhotoDataUrl.size() <= 120000)) &&
-        (!('billId' in data) || isValidId(data.billId)) &&
-        (!('billNumber' in data) || (data.billNumber is string && data.billNumber.size() <= 40)) &&
-        (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 160)) &&
-        (!('grandTotal' in data) || (data.grandTotal is number && data.grandTotal >= 0)) &&
-        (!('reason' in data) || (data.reason is string && data.reason.size() <= 400)) &&
-        (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
-        (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 120)) &&
-        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
-        (!('decisionNote' in data) || (data.decisionNote is string && data.decisionNote.size() <= 400)) &&
-        (!('consumedAt' in data) || data.consumedAt is timestamp) &&
+        (!('requesterEmail' in data) || data.requesterEmail == null || (data.requesterEmail is string && data.requesterEmail.size() <= 160)) &&
+        (!('currentDisplayName' in data) || data.currentDisplayName == null || (data.currentDisplayName is string && data.currentDisplayName.size() <= 120)) &&
+        (!('currentPhoneNumber' in data) || data.currentPhoneNumber == null || (data.currentPhoneNumber is string && data.currentPhoneNumber.size() <= 30)) &&
+        (!('currentUsername' in data) || data.currentUsername == null || (data.currentUsername is string && data.currentUsername.size() <= 40)) &&
+        (!('currentEmail' in data) || data.currentEmail == null || (data.currentEmail is string && data.currentEmail.size() <= 160)) &&
+        (!('currentPhotoDataUrl' in data) || data.currentPhotoDataUrl == null || (data.currentPhotoDataUrl is string && data.currentPhotoDataUrl.size() <= 120000)) &&
+        (!('proposedDisplayName' in data) || data.proposedDisplayName == null || (data.proposedDisplayName is string && data.proposedDisplayName.size() <= 120)) &&
+        (!('proposedPhoneNumber' in data) || data.proposedPhoneNumber == null || (data.proposedPhoneNumber is string && data.proposedPhoneNumber.size() <= 30)) &&
+        (!('proposedUsername' in data) || data.proposedUsername == null || (data.proposedUsername is string && data.proposedUsername.size() <= 40)) &&
+        (!('proposedEmail' in data) || data.proposedEmail == null || (data.proposedEmail is string && data.proposedEmail.size() <= 160)) &&
+        (!('proposedPhotoDataUrl' in data) || data.proposedPhotoDataUrl == null || (data.proposedPhotoDataUrl is string && data.proposedPhotoDataUrl.size() <= 120000)) &&
+        (!('billId' in data) || data.billId == null || isValidId(data.billId)) &&
+        (!('billNumber' in data) || data.billNumber == null || (data.billNumber is string && data.billNumber.size() <= 40)) &&
+        (!('customerName' in data) || data.customerName == null || (data.customerName is string && data.customerName.size() <= 160)) &&
+        (!('grandTotal' in data) || data.grandTotal == null || (data.grandTotal is number && data.grandTotal >= 0)) &&
+        (!('productId' in data) || data.productId == null || isValidId(data.productId)) &&
+        (!('productName' in data) || data.productName == null || (data.productName is string && data.productName.size() <= 160)) &&
+        (!('productCode' in data) || data.productCode == null || (data.productCode is string && data.productCode.size() <= 40)) &&
+        (!('currentStock' in data) || data.currentStock == null || (data.currentStock is number && data.currentStock >= -100000 && data.currentStock <= 10000000)) &&
+        (!('countedItems' in data) || data.countedItems == null || (data.countedItems is number && data.countedItems >= 0 && data.countedItems <= 10000000)) &&
+        (!('proposedStock' in data) || data.proposedStock == null || (data.proposedStock is number && data.proposedStock >= -100000 && data.proposedStock <= 10000000)) &&
+        (!('stockUpdateMode' in data) || data.stockUpdateMode == null || data.stockUpdateMode in ['set', 'add']) &&
+        (!('countSummary' in data) || data.countSummary == null || (data.countSummary is string && data.countSummary.size() <= 400)) &&
+        (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 400)) &&
+        (!('reviewedByUid' in data) || data.reviewedByUid == null || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
+        (!('reviewedByName' in data) || data.reviewedByName == null || (data.reviewedByName is string && data.reviewedByName.size() <= 120)) &&
+        (!('reviewedAt' in data) || data.reviewedAt == null || data.reviewedAt is timestamp) &&
+        (!('decisionNote' in data) || data.decisionNote == null || (data.decisionNote is string && data.decisionNote.size() <= 400)) &&
+        (!('consumedAt' in data) || data.consumedAt == null || data.consumedAt is timestamp) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -694,6 +727,35 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/approvalRequests/$(get(/databases/$(database)/documents/bills/$(billId)).data.editApprovalRequestId)) &&
         get(/databases/$(database)/documents/approvalRequests/$(get(/databases/$(database)/documents/bills/$(billId)).data.editApprovalRequestId)).data.status == 'approved' &&
         get(/databases/$(database)/documents/approvalRequests/$(get(/databases/$(database)/documents/bills/$(billId)).data.editApprovalRequestId)).data.requesterUid == request.auth.uid;
+    }
+
+    function isValidBillAdminLifecycleUpdate(data) {
+      return (!('isDeleted' in data) || data.isDeleted == null || data.isDeleted is bool) &&
+        (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is timestamp) &&
+        (!('deletedAtMs' in data) || data.deletedAtMs == null || data.deletedAtMs is number) &&
+        (!('deleteExpiresAtMs' in data) || data.deleteExpiresAtMs == null || data.deleteExpiresAtMs is number) &&
+        (!('deletedByUid' in data) || data.deletedByUid == null || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
+        (!('deletedByName' in data) || data.deletedByName == null || (data.deletedByName is string && data.deletedByName.size() <= 120)) &&
+        (!('publicLinkRevoked' in data) || data.publicLinkRevoked == null || data.publicLinkRevoked is bool) &&
+        (!('billStatus' in data) || data.billStatus in ['active', 'cancelled', 'refunded']) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'partial', 'pending', 'cancelled', 'refunded']) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 600)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidProductAdminLifecycleUpdate(data) {
+      return (!('isDeleted' in data) || data.isDeleted == null || data.isDeleted is bool) &&
+        (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is timestamp) &&
+        (!('deletedAtMs' in data) || data.deletedAtMs == null || data.deletedAtMs is number) &&
+        (!('deleteExpiresAtMs' in data) || data.deleteExpiresAtMs == null || data.deleteExpiresAtMs is number) &&
+        (!('deletedByUid' in data) || data.deletedByUid == null || (data.deletedByUid is string && data.deletedByUid.size() <= 128)) &&
+        (!('deletedByName' in data) || data.deletedByName == null || (data.deletedByName is string && data.deletedByName.size() <= 120)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidInvoiceRevokeUpdate(data) {
+      return data.revoked is bool &&
+        data.updatedAt == request.time;
     }
 
     // --- Collection Rules ---
@@ -723,6 +785,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['nextBillNumber', 'updatedAt']) &&
             incoming().nextBillNumber >= existing().nextBillNumber
           ) ||
+          isBusinessAdmin(businessId) ||
           (isAdmin() && isDocAuthorized(existing()))
         );
       allow delete: if false;
@@ -765,7 +828,7 @@ service cloud.firestore {
     }
 
     match /usernameIndex/{username} {
-      allow get: if isValidUsernameId(username) && existing().active == true;
+      allow get: if isValidUsernameId(username) && (existing().active == true || isAdmin());
       allow list: if false;
       allow create: if isValidUsernameId(username) &&
         isAdmin() &&
@@ -850,9 +913,10 @@ service cloud.firestore {
           isBusinessAdmin(existing().businessId) ||
           (
             isBusinessMember(existing().businessId) &&
-            existing().userId == request.auth.uid &&
             existing().status == 'authorized' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt', 'deviceName', 'browser'])
+            incoming().status == 'authorized' &&
+            incoming().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastActiveAt', 'deviceName', 'browser', 'userId', 'userEmail', 'userName'])
           )
         );
       allow delete: if isValidId(deviceId) && isBusinessAdmin(existing().businessId);
@@ -884,18 +948,32 @@ service cloud.firestore {
         isBusinessMember(incoming().businessId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(productId) &&
-        isValidProduct(incoming()) &&
-        isBusinessMember(existing().businessId) &&
-        incoming().id == existing().id &&
-        incoming().businessId == existing().businessId &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+      allow update: if isValidId(productId) && (
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']) ||
-          isBusinessAdmin(existing().businessId)
-        );
+          isBusinessAdmin(existing().businessId) &&
+          isValidProductAdminLifecycleUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'isDeleted', 'deletedAt', 'deletedAtMs', 'deleteExpiresAtMs', 'deletedByUid', 'deletedByName', 'updatedAt'
+          ])
+        ) ||
+        (
+          isValidProduct(incoming()) &&
+          isBusinessMember(existing().businessId) &&
+          incoming().id == existing().id &&
+          incoming().businessId == existing().businessId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']) ||
+            (
+              isProductManager(existing().businessId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['productCode', 'name', 'nameTe', 'category', 'barcode', 'purchasePrice', 'sellingPrice', 'stock', 'lowStockThreshold', 'taxRate', 'unit', 'variantsSummary', 'imageUrl', 'description', 'updatedAt'])
+            ) ||
+            isBusinessAdmin(existing().businessId)
+          )
+        )
+      );
       allow delete: if isValidId(productId) && isBusinessAdmin(existing().businessId);
     }
 
@@ -931,60 +1009,71 @@ service cloud.firestore {
         incoming().createdByUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(billId) &&
-        isValidBill(incoming()) &&
-        isBusinessMember(existing().businessId) &&
-        incoming().id == existing().id &&
-        incoming().businessId == existing().businessId &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().billNumber == existing().billNumber &&
-        incoming().createdByUid == existing().createdByUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+      allow update: if isValidId(billId) && (
         (
+          isBusinessAdmin(existing().businessId) &&
+          isValidBillAdminLifecycleUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'isDeleted', 'deletedAt', 'deletedAtMs', 'deleteExpiresAtMs', 'deletedByUid', 'deletedByName',
+            'publicLinkRevoked', 'billStatus', 'paymentStatus', 'notes', 'updatedAt'
+          ])
+        ) ||
+        (
+          isValidBill(incoming()) &&
+          isBusinessMember(existing().businessId) &&
+          incoming().id == existing().id &&
+          incoming().businessId == existing().businessId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().billNumber == existing().billNumber &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
           (
-            isBusinessAdmin(existing().businessId) &&
             (
-              existing().billStatus == 'active' ||
+              isBusinessAdmin(existing().businessId) &&
               (
-                incoming().grandTotal == existing().grandTotal &&
-                incoming().subtotal == existing().subtotal &&
-                incoming().discountAmount == existing().discountAmount &&
-                incoming().totalTax == existing().totalTax
+                existing().billStatus == 'active' ||
+                (
+                  incoming().grandTotal == existing().grandTotal &&
+                  incoming().subtotal == existing().subtotal &&
+                  incoming().discountAmount == existing().discountAmount &&
+                  incoming().totalTax == existing().totalTax
+                )
               )
+            ) ||
+            (
+              existing().billStatus == 'active' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'pendingBalance', 'paymentMethod', 'paymentStatus', 'notes', 'updatedAt'])
+            ) ||
+            (
+              existing().billStatus == 'active' &&
+              existing().createdByUid == request.auth.uid &&
+              'editApprovedForUid' in existing() &&
+              existing().editApprovedForUid == request.auth.uid &&
+              'editApprovalRequestId' in existing() &&
+              isValidId(existing().editApprovalRequestId) &&
+              exists(/databases/$(database)/documents/approvalRequests/$(existing().editApprovalRequestId)) &&
+              get(/databases/$(database)/documents/approvalRequests/$(existing().editApprovalRequestId)).data.status == 'approved' &&
+              get(/databases/$(database)/documents/approvalRequests/$(existing().editApprovalRequestId)).data.requesterUid == request.auth.uid &&
+              get(/databases/$(database)/documents/approvalRequests/$(existing().editApprovalRequestId)).data.billId == billId &&
+              incoming().editApprovedForUid == '' &&
+              incoming().editApprovalRequestId == '' &&
+              incoming().editedByUid == request.auth.uid &&
+              incoming().billStatus == existing().billStatus &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'customerName', 'customerMobile', 'customerAddress', 'itemsSummary', 'itemCount',
+                'subtotal', 'discountAmount', 'taxableAmount', 'gstType', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax',
+                'labourCharge', 'labourRatePerPiece', 'autoCharge', 'grandTotal', 'amountPaid', 'pendingBalance',
+                'paymentMethod', 'paymentStatus', 'notes', 'editedByUid', 'editedByName', 'editedAt',
+                'editApprovedForUid', 'editApprovalRequestId', 'updatedAt'
+              ])
             )
-          ) ||
-          (
-            existing().billStatus == 'active' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'pendingBalance', 'paymentMethod', 'paymentStatus', 'notes', 'updatedAt'])
-          ) ||
-          (
-            existing().billStatus == 'active' &&
-            existing().createdByUid == request.auth.uid &&
-            'editApprovedForUid' in existing() &&
-            existing().editApprovedForUid == request.auth.uid &&
-            'editApprovalRequestId' in existing() &&
-            isValidId(existing().editApprovalRequestId) &&
-            exists(/databases/$(database)/documents/approvalRequests/$(existing().editApprovalRequestId)) &&
-            get(/databases/$(database)/documents/approvalRequests/$(existing().editApprovalRequestId)).data.status == 'approved' &&
-            get(/databases/$(database)/documents/approvalRequests/$(existing().editApprovalRequestId)).data.requesterUid == request.auth.uid &&
-            get(/databases/$(database)/documents/approvalRequests/$(existing().editApprovalRequestId)).data.billId == billId &&
-            incoming().editApprovedForUid == '' &&
-            incoming().editApprovalRequestId == '' &&
-            incoming().editedByUid == request.auth.uid &&
-            incoming().billStatus == existing().billStatus &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'customerName', 'customerMobile', 'customerAddress', 'itemsSummary', 'itemCount',
-              'subtotal', 'discountAmount', 'taxableAmount', 'gstType', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax',
-              'labourCharge', 'labourRatePerPiece', 'autoCharge', 'grandTotal', 'amountPaid', 'pendingBalance',
-              'paymentMethod', 'paymentStatus', 'notes', 'editedByUid', 'editedByName', 'editedAt',
-              'editApprovedForUid', 'editApprovalRequestId', 'updatedAt'
-            ])
           )
-        );
+        )
+      );
       allow delete: if isValidId(billId) &&
         isBusinessAdmin(existing().businessId) &&
-        existing().isDeleted == true;
+        (existing().isDeleted == true || isBootAdmin());
     }
 
     match /billItems/{itemId} {
@@ -1046,21 +1135,29 @@ service cloud.firestore {
         ) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(invoiceId) &&
-        isValidInvoice(incoming()) &&
-        isBusinessMember(existing().businessId) &&
-        incoming().id == existing().id &&
-        incoming().businessId == existing().businessId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+      allow update: if isValidId(invoiceId) && (
         (
-          isBusinessAdmin(existing().businessId) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'revoked', 'updatedAt']) ||
+          isBusinessAdmin(existing().businessId) &&
+          isValidInvoiceRevokeUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'updatedAt'])
+        ) ||
+        (
+          isValidInvoice(incoming()) &&
+          isBusinessMember(existing().businessId) &&
+          incoming().id == existing().id &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
           (
-            isStaffApprovedBillEdit(existing().billId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'grandTotal', 'paymentStatus', 'updatedAt'])
+            isBusinessAdmin(existing().businessId) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'revoked', 'updatedAt']) ||
+            (
+              isStaffApprovedBillEdit(existing().billId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['customerName', 'grandTotal', 'paymentStatus', 'updatedAt'])
+            )
           )
-        );
+        )
+      );
       allow delete: if isValidId(invoiceId) && isBusinessAdmin(existing().businessId);
     }
 
@@ -1077,27 +1174,35 @@ service cloud.firestore {
         isBusinessMember(incoming().businessId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(token) &&
-        isValidPublicInvoice(incoming()) &&
-        isBusinessMember(existing().businessId) &&
-        incoming().token == existing().token &&
-        incoming().businessId == existing().businessId &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+      allow update: if isValidId(token) && (
         (
-          isBusinessAdmin(existing().businessId) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'pendingBalance', 'paymentMethod', 'paymentStatus', 'revoked', 'updatedAt']) ||
+          isBusinessAdmin(existing().businessId) &&
+          isValidInvoiceRevokeUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'updatedAt'])
+        ) ||
+        (
+          isValidPublicInvoice(incoming()) &&
+          isBusinessMember(existing().businessId) &&
+          incoming().token == existing().token &&
+          incoming().businessId == existing().businessId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
           (
-            'billId' in existing() &&
-            isStaffApprovedBillEdit(existing().billId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'customerName', 'customerPhoneMasked', 'customerAddress', 'itemsSummary', 'itemsJson',
-              'subtotal', 'discountAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax',
-              'labourCharge', 'labourRatePerPiece', 'autoCharge', 'grandTotal', 'amountPaid',
-              'pendingBalance', 'paymentMethod', 'paymentStatus', 'updatedAt'
-            ])
+            isBusinessAdmin(existing().businessId) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'pendingBalance', 'paymentMethod', 'paymentStatus', 'revoked', 'updatedAt']) ||
+            (
+              'billId' in existing() &&
+              isStaffApprovedBillEdit(existing().billId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'customerName', 'customerPhoneMasked', 'customerAddress', 'itemsSummary', 'itemsJson',
+                'subtotal', 'discountAmount', 'cgstAmount', 'sgstAmount', 'igstAmount', 'totalTax',
+                'labourCharge', 'labourRatePerPiece', 'autoCharge', 'grandTotal', 'amountPaid',
+                'pendingBalance', 'paymentMethod', 'paymentStatus', 'updatedAt'
+              ])
+            )
           )
-        );
+        )
+      );
       allow delete: if isValidId(token) && isBusinessAdmin(existing().businessId);
     }
 
@@ -1140,7 +1245,10 @@ service cloud.firestore {
         isValidNotification(incoming()) &&
         isBusinessMember(existing().businessId) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
-      allow delete: if isValidId(notificationId) && isBusinessAdmin(existing().businessId);
+      allow delete: if isValidId(notificationId) && (
+        isBusinessAdmin(existing().businessId) ||
+        (isBusinessMember(existing().businessId) && existing().isRead == true)
+      );
     }
 
     match /messageLogs/{logId} {
@@ -1261,7 +1369,13 @@ service cloud.firestore {
         (
           incoming().requestType == 'profile_update' ||
           (
-            incoming().requestType == 'bill_edit' &&
+            incoming().requestType == 'stock_update' &&
+            'productId' in incoming() &&
+            exists(/databases/$(database)/documents/products/$(incoming().productId)) &&
+            get(/databases/$(database)/documents/products/$(incoming().productId)).data.businessId == incoming().businessId
+          ) ||
+          (
+            incoming().requestType in ['bill_edit', 'bill_delete'] &&
             'billId' in incoming() &&
             exists(/databases/$(database)/documents/bills/$(incoming().billId)) &&
             get(/databases/$(database)/documents/bills/$(incoming().billId)).data.createdByUid == request.auth.uid &&

@@ -28,7 +28,7 @@ import {
   isValidUsername,
   normalizeUsername,
 } from '../lib/mpinCrypto';
-import { formatAppDate, tr } from '../lib/i18n';
+import { formatAppDate, tr, translatePersonName } from '../lib/i18n';
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -410,7 +410,7 @@ export const ProfilePage: React.FC = () => {
           {photoDataUrl ? (
             <img
               src={photoDataUrl}
-              alt={userAccount.displayName}
+              alt={translatePersonName(userAccount.displayName, language)}
               className="w-16 h-16 rounded-full object-cover border-2 border-cyan-300 shadow shrink-0"
             />
           ) : (
@@ -420,7 +420,9 @@ export const ProfilePage: React.FC = () => {
           )}
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-base sm:text-lg font-bold truncate">{userAccount.displayName}</h2>
+              <h2 className="text-base sm:text-lg font-bold truncate">
+                {translatePersonName(userAccount.displayName, language)}
+              </h2>
               <span className="px-2 py-0.5 rounded-md bg-white/15 text-[10px] font-bold uppercase tracking-wide">
                 {isAdmin ? tr(language, 'Owner / Admin', 'యజమాని / అడ్మిన్') : tr(language, 'Staff', 'సిబ్బంది')}
               </span>

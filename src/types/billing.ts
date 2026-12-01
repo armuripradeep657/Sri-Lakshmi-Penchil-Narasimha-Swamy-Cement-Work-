@@ -336,6 +336,7 @@ export interface PublicInvoice {
   upiId?: string;
   upiName?: string;
   verificationBarcode?: string;
+  enableCustomerItemCounter?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -440,6 +441,8 @@ export interface BusinessSettings {
   smsEnabled?: boolean;
   smsSenderId?: string;
   smsDltTemplateId?: string;
+  enableStaffItemCounter?: boolean;
+  enableCustomerItemCounter?: boolean;
   updatedAt?: unknown;
 }
 
@@ -496,7 +499,7 @@ export interface ShopEntry {
   updatedAt?: unknown;
 }
 
-export type ApprovalRequestType = 'profile_update' | 'bill_edit';
+export type ApprovalRequestType = 'profile_update' | 'bill_edit' | 'bill_delete' | 'stock_update';
 export type ApprovalRequestStatus = 'pending' | 'approved' | 'rejected' | 'consumed';
 
 export interface ApprovalRequest {
@@ -524,6 +527,14 @@ export interface ApprovalRequest {
   billNumber?: string;
   customerName?: string;
   grandTotal?: number;
+  productId?: string;
+  productName?: string;
+  productCode?: string;
+  currentStock?: number;
+  countedItems?: number;
+  proposedStock?: number;
+  stockUpdateMode?: 'set' | 'add';
+  countSummary?: string;
   reason?: string;
   reviewedByUid?: string;
   reviewedByName?: string;

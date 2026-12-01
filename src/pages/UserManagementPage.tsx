@@ -14,6 +14,7 @@ import {
   Pencil,
   Phone,
   Shield,
+  Trash2,
   UserCheck,
   UserPlus,
   UserX,
@@ -26,7 +27,7 @@ import { maskEmail, maskPhone } from '../lib/e2eCrypto';
 import { normalizeUsername } from '../lib/mpinCrypto';
 import { formatCurrency } from '../lib/upiAndExport';
 import { ApprovalRequest, UserRole } from '../types/billing';
-import { formatAppDate, tr, translateStatus } from '../lib/i18n';
+import { formatAppDate, tr, translatePersonName, translateStatus } from '../lib/i18n';
 
 export const UserManagementPage: React.FC = () => {
   const {
@@ -205,7 +206,13 @@ export const UserManagementPage: React.FC = () => {
       await reviewApprovalRequest({ requestId: req.id, decision });
       setFeedback(
         decision === 'approved'
-          ? tr(language, `Approved request from ${req.requesterName}.`, `${req.requesterName} అభ్యర్థన ఆమోదించబడింది.`)
+          ? req.requestType === 'bill_delete'
+            ? tr(
+                language,
+                `Approved & directly deleted ${req.billNumber || 'bill'} from ${req.requesterName}.`,
+                `${req.requesterName} అభ్యర్థించిన ${req.billNumber || 'బిల్'} ఆమోదించబడి నేరుగా తొలగించబడింది.`
+              )
+            : tr(language, `Approved request from ${req.requesterName}.`, `${req.requesterName} అభ్యర్థన ఆమోదించబడింది.`)
           : tr(language, `Declined request from ${req.requesterName}.`, `${req.requesterName} అభ్యర్థన తిరస్కరించబడింది.`)
       );
     } catch (err) {
@@ -231,12 +238,21 @@ export const UserManagementPage: React.FC = () => {
           <div className="divide-y divide-[#EFEAE2] dark:divide-slate-800">
             {pendingApprovals.map((req) => {
               const isBusy = reviewBusyId === req.id;
+              const isDeleteReq = req.requestType === 'bill_delete';
               return (
                 <div key={req.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-start gap-3 min-w-0">
-                    <div className="p-2 rounded-xl bg-[#FAF8F5] dark:bg-slate-800 border border-[#E5DDD3] dark:border-slate-700 shrink-0">
+                    <div
+                      className={`p-2 rounded-xl border shrink-0 ${
+                        isDeleteReq
+                          ? 'bg-[#FCE8E6] dark:bg-rose-950/50 border-[#F5C6C0] dark:border-rose-900/60'
+                          : 'bg-[#FAF8F5] dark:bg-slate-800 border-[#E5DDD3] dark:border-slate-700'
+                      }`}
+                    >
                       {req.requestType === 'profile_update' ? (
                         <UserCheck className="w-4 h-4 text-[#0A2240] dark:text-sky-300" />
+                      ) : isDeleteReq ? (
+                        <Trash2 className="w-4 h-4 text-[#C23B2B] dark:text-rose-300" />
                       ) : (
                         <Pencil className="w-4 h-4 text-[#9A4307]" />
                       )}
@@ -244,9 +260,17 @@ export const UserManagementPage: React.FC = () => {
                     <div className="min-w-0 space-y-1 text-xs">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-bold text-[#0A2240] dark:text-white">{req.requesterName}</span>
-                        <span className="px-2 py-0.5 rounded bg-[#F3EDE5] dark:bg-slate-800 text-[#9A4307] text-[10px] font-bold uppercase">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            isDeleteReq
+                              ? 'bg-[#FCE8E6] dark:bg-rose-950/60 text-[#C23B2B] dark:text-rose-300'
+                              : 'bg-[#F3EDE5] dark:bg-slate-800 text-[#9A4307]'
+                          }`}
+                        >
                           {req.requestType === 'profile_update'
                             ? tr(language, 'Profile Update', 'ప్రొఫైల్ మార్పు')
+                            : isDeleteReq
+                            ? tr(language, 'Bill Delete', 'బిల్ తొలగింపు')
                             : tr(language, 'Bill Edit', 'బిల్ సవరణ')}
                         </span>
                         <span className="text-[11px] text-[#8A8279]">
@@ -296,16 +320,24 @@ export const UserManagementPage: React.FC = () => {
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleReviewApproval(req, 'approved')}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-bold disabled:opacity-50"
+                      className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-white text-xs font-bold disabled:opacity-50 ${
+                        isDeleteReq
+                          ? 'bg-[#C23B2B] hover:bg-[#A32E20]'
+                          : 'bg-[#15803D] hover:bg-[#166534]'
+                      }`}
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      {isBusy ? '...' : tr(language, 'Approve', 'ఆమోదించు')}
+                      {isDeleteReq ? <Trash2 className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                      {isBusy
+                        ? '...'
+                        : isDeleteReq
+                        ? tr(language, 'Approve & Delete', 'ఆమోదించి తొలగించు')
+                        : tr(language, 'Approve', 'ఆమోదించు')}
                     </button>
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => handleReviewApproval(req, 'rejected')}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#C23B2B] hover:bg-[#A32E20] text-white text-xs font-bold disabled:opacity-50"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#6D665E] hover:bg-[#4A4640] text-white text-xs font-bold disabled:opacity-50"
                     >
                       <XCircle className="w-3.5 h-3.5" />
                       {tr(language, 'Reject', 'తిరస్కరించు')}
@@ -628,17 +660,17 @@ export const UserManagementPage: React.FC = () => {
                       {u.photoDataUrl ? (
                         <img
                           src={u.photoDataUrl}
-                          alt={u.displayName}
+                          alt={translatePersonName(u.displayName, language)}
                           className="w-9 h-9 rounded-full object-cover border border-[#DFD7CC] shrink-0"
                         />
                       ) : (
                         <div className="w-9 h-9 rounded-full bg-[#0A2240] text-white text-xs font-bold flex items-center justify-center shrink-0">
-                          {(u.displayName || 'U').slice(0, 1).toUpperCase()}
+                          {(translatePersonName(u.displayName, language) || 'U').slice(0, 1).toUpperCase()}
                         </div>
                       )}
                       <div className="min-w-0">
                         <div className="font-semibold text-[#0A2240] dark:text-white truncate">
-                          {u.displayName} {isSelf ? tr(language, '(You)', '(మీరు)') : ''}
+                          {translatePersonName(u.displayName, language)} {isSelf ? tr(language, '(You)', '(మీరు)') : ''}
                         </div>
                         {u.username && (
                           <div className="font-mono text-[11px] font-bold text-[#9A4307] truncate">

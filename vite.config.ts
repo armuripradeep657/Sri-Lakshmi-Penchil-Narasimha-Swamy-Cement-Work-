@@ -12,14 +12,14 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'app-logo-hd.png', 'app-logo-watermark.png'],
+        includeAssets: ['favicon.ico', 'icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'app-logo-hd.png', 'app-logo-watermark.png', 'assets/aistudio/gemini_generated_video_3d755bb5_5caedd59.mp4'],
         manifest: {
-          id: '/',
+          id: '/slp-cement-v2',
           name: 'Sri Lakshmi Penchil Narasimha Swamy Cement Work',
           short_name: 'SLP Cement',
           description: 'Offline-ready cloud billing, POS, labour cashbook, and inventory management for Sri Lakshmi Penchil Narasimha Swamy Cement Work.',
-          theme_color: '#0A2240',
-          background_color: '#FAF8F5',
+          theme_color: '#FAF4E5',
+          background_color: '#FAF4E5',
           display: 'standalone',
           display_override: ['standalone', 'minimal-ui'],
           prefer_related_applications: false,
@@ -29,25 +29,19 @@ export default defineConfig(() => {
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/pwa-192x192.png?v=6',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/pwa-512x512.png?v=6',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/app-logo-hd.png',
-              sizes: '1024x1024',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png?v=6',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -59,28 +53,28 @@ export default defineConfig(() => {
               short_name: 'New Bill',
               description: 'Create a new customer bill',
               url: '/?page=new-billing',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
+              icons: [{ src: '/pwa-192x192.png?v=6', sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'Products',
               short_name: 'Products',
               description: 'Browse catalog and quick add items',
               url: '/?page=products',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
+              icons: [{ src: '/pwa-192x192.png?v=6', sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'Shop Cashbook',
               short_name: 'Cashbook',
               description: 'Record shop income and expenses',
               url: '/?page=shop-cashbook',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
+              icons: [{ src: '/pwa-192x192.png?v=6', sizes: '192x192', type: 'image/png' }],
             },
             {
               name: 'Bill History',
               short_name: 'History',
               description: 'View all saved bills',
               url: '/?page=bill-history',
-              icons: [{ src: '/pwa-192x192.png', sizes: '192x192' }],
+              icons: [{ src: '/pwa-192x192.png?v=6', sizes: '192x192', type: 'image/png' }],
             },
           ],
         },
@@ -92,7 +86,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,woff,woff2}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/manifest\.webmanifest$/],
-          ignoreURLParametersMatching: [/^page$/, /^invoice$/],
+          ignoreURLParametersMatching: [/^page$/, /^invoice$/, /^install$/, /^v$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -112,7 +106,7 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

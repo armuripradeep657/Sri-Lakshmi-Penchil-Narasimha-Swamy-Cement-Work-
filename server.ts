@@ -12,20 +12,37 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load Firebase projectId purely for server-side ID token audience/issuer verification
+// Load Firebase projectId & firestoreDatabaseId purely for server-side token & Firestore REST verification
 let FIREBASE_PROJECT_ID = '';
+let FIREBASE_DATABASE_ID = '(default)';
 try {
   const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-  const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as { projectId?: string };
+  const parsedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+    projectId?: string;
+    firestoreDatabaseId?: string;
+  };
   FIREBASE_PROJECT_ID = String(parsedCfg.projectId || '').trim();
+  if (parsedCfg.firestoreDatabaseId && String(parsedCfg.firestoreDatabaseId).trim()) {
+    FIREBASE_DATABASE_ID = String(parsedCfg.firestoreDatabaseId).trim();
+  }
 } catch {
   FIREBASE_PROJECT_ID = String(process.env.FIREBASE_PROJECT_ID || '').trim();
+  if (process.env.FIREBASE_DATABASE_ID) {
+    FIREBASE_DATABASE_ID = String(process.env.FIREBASE_DATABASE_ID).trim();
+  }
 }
+
+const SERVER_BOOT_ADMIN_EMAILS = new Set([
+  'armuripradeepkumar@gmail.com',
+  'armuruprasad@gmail.com',
+]);
 
 interface AuthenticatedRequest extends Request {
   authUser?: {
     uid: string;
     email?: string;
+    emailVerified?: boolean;
+    rawToken?: string;
   };
 }
 
@@ -87,6 +104,12 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   if (req.path.startsWith('/api')) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
+  } else if (req.path === '/manifest.webmanifest') {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  } else if (req.path === '/sw.js' || req.path === '/dev-sw.js') {
+    res.setHeader('Service-Worker-Allowed', '/');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   }
   next();
 });
@@ -280,7 +303,9 @@ async function getFirebasePublicCerts(): Promise<Record<string, string>> {
   return certs;
 }
 
-async function verifyFirebaseIdToken(token: string): Promise<{ uid: string; email?: string }> {
+async function verifyFirebaseIdToken(
+  token: string
+): Promise<{ uid: string; email?: string; emailVerified?: boolean; rawToken: string }> {
   const parts = token.split('.');
   if (parts.length !== 3) {
     throw new Error('Invalid token structure.');
@@ -297,6 +322,7 @@ async function verifyFirebaseIdToken(token: string): Promise<{ uid: string; emai
     exp?: number;
     iat?: number;
     email?: string;
+    email_verified?: boolean;
   };
 
   if (header.alg !== 'RS256' || !header.kid) {
@@ -336,7 +362,92 @@ async function verifyFirebaseIdToken(token: string): Promise<{ uid: string; emai
     throw new Error('Invalid token signature.');
   }
 
-  return { uid: payload.sub, email: payload.email };
+  return {
+    uid: payload.sub,
+    email: payload.email,
+    emailVerified: payload.email_verified === true,
+    rawToken: token,
+  };
+}
+
+// Short-lived server caches for admin & public invoice verification
+const verifiedAdminCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
+const verifiedPublicTokenCache = new Map<string, { valid: boolean; expiresAt: number }>();
+
+function pruneCache<T extends { expiresAt: number }>(map: Map<string, T>, maxEntries = 500) {
+  const now = Date.now();
+  for (const [k, v] of map.entries()) {
+    if (now > v.expiresAt) map.delete(k);
+  }
+  while (map.size > maxEntries) {
+    const firstKey = map.keys().next().value;
+    if (firstKey === undefined) break;
+    map.delete(firstKey);
+  }
+}
+
+async function isVerifiedServerAdmin(authUser: NonNullable<AuthenticatedRequest['authUser']>): Promise<boolean> {
+  const emailLower = (authUser.email || '').trim().toLowerCase();
+  if (authUser.emailVerified && emailLower && SERVER_BOOT_ADMIN_EMAILS.has(emailLower)) {
+    return true;
+  }
+  const now = Date.now();
+  const cached = verifiedAdminCache.get(authUser.uid);
+  if (cached && now < cached.expiresAt) {
+    return cached.isAdmin;
+  }
+  if (!FIREBASE_PROJECT_ID || !authUser.rawToken) {
+    return false;
+  }
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/admins/${encodeURIComponent(authUser.uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${authUser.rawToken}` },
+    });
+    let isAdmin = false;
+    if (resp.ok) {
+      const docJson = (await resp.json()) as {
+        fields?: { active?: { booleanValue?: boolean } };
+      };
+      isAdmin = docJson?.fields?.active?.booleanValue !== false;
+    }
+    pruneCache(verifiedAdminCache, 300);
+    verifiedAdminCache.set(authUser.uid, { isAdmin, expiresAt: now + 120_000 });
+    return isAdmin;
+  } catch {
+    return false;
+  }
+}
+
+async function verifyPublicInvoiceTokenInFirestore(token: string): Promise<boolean> {
+  const clean = token.trim();
+  if (!/^[a-zA-Z0-9_-]{16,128}$/.test(clean)) return false;
+  const now = Date.now();
+  const cached = verifiedPublicTokenCache.get(clean);
+  if (cached && now < cached.expiresAt) {
+    return cached.valid;
+  }
+  if (!FIREBASE_PROJECT_ID) return false;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/publicInvoices/${encodeURIComponent(clean)}`;
+    const resp = await fetch(url);
+    let valid = false;
+    if (resp.ok) {
+      const docJson = (await resp.json()) as {
+        fields?: { revoked?: { booleanValue?: boolean } };
+      };
+      valid = docJson?.fields?.revoked?.booleanValue !== true;
+    }
+    pruneCache(verifiedPublicTokenCache, 500);
+    verifiedPublicTokenCache.set(clean, { valid, expiresAt: now + 120_000 });
+    return valid;
+  } catch {
+    return false;
+  }
 }
 
 async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
@@ -383,8 +494,31 @@ async function requireFirebaseAuth(req: AuthenticatedRequest, res: Response, nex
   }
 }
 
+async function requireAdminAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  if (!req.authUser) {
+    return res.status(401).json({
+      error: 'Authentication required.',
+      securityWarning: true,
+    });
+  }
+  const ok = await isVerifiedServerAdmin(req.authUser);
+  if (!ok) {
+    recordServerSecurityAlert(
+      'unauthorized_admin_api',
+      'high',
+      'Blocked non-admin user from accessing an owner-only endpoint.',
+      req.path
+    );
+    return res.status(403).json({
+      error: 'Administrator access is required for this resource.',
+      securityWarning: true,
+    });
+  }
+  return next();
+}
+
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = process.env.GEMINI_API_KEY || process.env.API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
@@ -527,11 +661,12 @@ app.post('/api/security/alert', createRateLimiter(20, 'sec_report'), (req: Reque
   return res.status(202).json({ received: true, id: alert.id });
 });
 
-// Authenticated endpoint to retrieve recent server security warnings for Owner dashboard
+// Authenticated Owner/Admin-only endpoint to retrieve recent server security warnings
 app.get(
   '/api/security/alerts',
   createRateLimiter(300, 'sec_alerts'),
   requireFirebaseAuth,
+  requireAdminAuth,
   (req: AuthenticatedRequest, res: Response) => {
     const since = Number(req.query.since || 0);
     const items = Number.isFinite(since) && since > 0
@@ -679,28 +814,80 @@ app.post(
     }
 
     try {
-      const prompt =
-        task === 'translate_telugu'
-          ? `Translate this building/cement product name concisely into Telugu script (return only the Telugu translation, max 6 words): "${input.slice(0, 200)}"`
-          : `You are a concise assistant for a cement & construction products business. Respond clearly and briefly in plain text:\n${input.slice(0, 1500)}`;
+      const cleanInput = input.trim().slice(0, task === 'translate_telugu' ? 200 : 1500);
+      if (!cleanInput) {
+        return res.status(400).json({ error: 'Input text is required.' });
+      }
 
-      const modelsToTry = ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+      const isTranslate = task === 'translate_telugu';
+      const prompt = isTranslate
+        ? `Translate or transliterate this Indian cement/precast/construction/hardware shop product name from English into natural, accurate Telugu script (తెలుగు).
+Rules:
+- Return ONLY the Telugu product name in the "telugu" JSON field.
+- Keep digits and measurements clear (e.g., "3FT Cement Ring" -> "3 అడుగుల సిమెంట్ రింగ్", "Door Frame" -> "దర్వాజా ఫ్రేమ్", "Cement Pipe 6 inch" -> "సిమెంట్ పైపు 6 ఇంచ్", "Flower Pot" -> "పూల కుండీ").
+- Do NOT include English explanations, quotes, parentheses, or Latin letters unless it is a model code.
+Product name: "${cleanInput}"`
+        : `You are a concise assistant for a cement & construction products business. Respond clearly and briefly in plain text:\n${cleanInput}`;
+
+      const translateSchema = {
+        type: Type.OBJECT,
+        properties: {
+          telugu: { type: Type.STRING },
+        },
+        required: ['telugu'],
+      };
+
+      const modelAttempts: Array<{ model: string; useThinkingLow: boolean }> = [
+        { model: 'gemini-4-hydrogen', useThinkingLow: true },
+        { model: 'gemini-3.1-flash-lite', useThinkingLow: false },
+      ];
       let lastParsedErr: ParsedGeminiError | null = null;
-      for (const modelName of modelsToTry) {
+      for (const { model, useThinkingLow } of modelAttempts) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
             const response = await ai.models.generateContent({
-              model: modelName,
+              model,
               contents: prompt,
+              config: isTranslate
+                ? {
+                    ...(useThinkingLow ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+                    responseMimeType: 'application/json',
+                    responseSchema: translateSchema,
+                  }
+                : useThinkingLow
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : undefined,
             });
-            return res.json({ text: (response.text || '').trim() });
+            const rawText = (response.text || '').trim();
+            let cleaned = '';
+            if (isTranslate) {
+              const parsedObj = parseJsonObjectSafe<{ telugu?: unknown }>(rawText, {});
+              const candidate =
+                typeof parsedObj.telugu === 'string' && parsedObj.telugu.trim()
+                  ? parsedObj.telugu.trim()
+                  : rawText
+                      .replace(/^["'`\s*]+|["'`\s*]+$/g, '')
+                      .split('\n')[0]
+                      .trim();
+              if (/[\u0C00-\u0C7F]/.test(candidate)) {
+                cleaned = candidate.slice(0, 120);
+              }
+            } else {
+              cleaned = rawText
+                .replace(/^["'`\s*]+|["'`\s*]+$/g, '')
+                .split('\n')[0]
+                .trim();
+            }
+            if (cleaned) {
+              return res.json({ text: cleaned });
+            }
+            throw new Error('Empty or invalid translation response');
           } catch (err: unknown) {
             lastParsedErr = parseGeminiError(err);
             if (!lastParsedErr.isTransient) break;
-            if (attempt === 0) await sleep(500);
+            if (attempt === 0) await sleep(350);
           }
         }
-        if (lastParsedErr && !lastParsedErr.isTransient) break;
       }
 
       const formatted = formatCleanAiError(
@@ -723,11 +910,12 @@ app.post(
   }
 );
 
-// High-Thinking Deep Business Insights (authenticated)
+// High-Thinking Deep Business Insights (Owner/Admin-only authenticated)
 app.post(
   '/api/ai/deep-insights',
   createRateLimiter(120, 'ai_insights'),
   requireFirebaseAuth,
+  requireAdminAuth,
   async (req: AuthenticatedRequest, res: Response) => {
     const ai = getGeminiClient();
     const { summaryPayload, summaryData, question, language } = req.body as {
@@ -800,7 +988,7 @@ app.post(
 
     try {
       const response = await ai.models.generateContent({
-        model: 'gemini-3-pro-image-preview',
+        model: 'gemini-3.1-flash-lite-image',
         contents: {
           parts: [
             {
@@ -1060,15 +1248,271 @@ ${catalogLines || '(Empty catalog)'}`;
   }
 );
 
+// AI Vision Product & Stock Item Counter (supports Authenticated Owner/Staff AND Customer Portal Token)
+app.post(
+  '/api/ai/count-items',
+  createRateLimiter(120, 'ai_count_items'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const { imageDataUrl, catalog, language, publicInvoiceToken, mode } = req.body as {
+      imageDataUrl?: string;
+      catalog?: CatalogSummaryInput[];
+      language?: string;
+      publicInvoiceToken?: string;
+      mode?: 'admin' | 'staff' | 'customer';
+    };
+    const isTe = language === 'te';
+
+    // Auth check: either valid Firebase ID token OR valid public customer invoice token
+    const authHeader = req.headers.authorization || '';
+    let isAuthenticatedUser = false;
+    if (authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (!token || token.length > 8192) {
+        return res.status(401).json({
+          error: isTe ? 'సెషన్ చెల్లదు. మళ్లీ సైన్ ఇన్ చేయండి.' : 'Invalid session. Please sign in again.',
+        });
+      }
+      try {
+        req.authUser = await verifyFirebaseIdToken(token);
+        isAuthenticatedUser = true;
+      } catch {
+        return res.status(401).json({
+          error: isTe ? 'సెషన్ గడువు ముగిసింది. మళ్లీ సైన్ ఇన్ చేయండి.' : 'Session expired. Please sign in again.',
+        });
+      }
+    } else if (
+      typeof publicInvoiceToken === 'string' &&
+      /^[a-zA-Z0-9_-]{16,128}$/.test(publicInvoiceToken.trim())
+    ) {
+      // Authoritatively verify the public customer invoice token exists and is not revoked
+      const tokenValid = await verifyPublicInvoiceTokenInFirestore(publicInvoiceToken.trim());
+      if (!tokenValid) {
+        recordServerSecurityAlert(
+          'unauthorized_api',
+          'high',
+          'Blocked invalid or revoked customer invoice token on item counter endpoint.',
+          req.path
+        );
+        return res.status(401).json({
+          error: isTe ? 'చెల్లుబాటు అయ్యే బిల్ లింక్ అవసరం.' : 'Valid customer invoice link required to count items.',
+          securityWarning: true,
+        });
+      }
+      isAuthenticatedUser = false;
+    } else {
+      return res.status(401).json({
+        error: isTe ? 'సైన్ ఇన్ అవసరం.' : 'Authentication required to scan and count items.',
+      });
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: isTe
+          ? 'ఐటెమ్ కౌంటర్ సేవ ప్రస్తుతం అందుబాటులో లేదు.'
+          : 'Smart item counter service is currently unavailable.',
+      });
+    }
+
+    if (!imageDataUrl || typeof imageDataUrl !== 'string' || imageDataUrl.length > 9_000_000) {
+      return res.status(400).json({
+        error: isTe
+          ? 'చెల్లుబాటు అయ్యే కెమెరా లేదా గ్యాలరీ ఫోటో పంపండి.'
+          : 'A valid camera or gallery photo is required.',
+      });
+    }
+
+    const dataUrlMatch = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(
+      imageDataUrl.trim()
+    );
+    if (!dataUrlMatch) {
+      return res.status(400).json({
+        error: isTe
+          ? 'ఫోటో ఫార్మాట్ చెల్లదు. దయచేసి మళ్లీ ఫోటో తీయండి.'
+          : 'Unsupported image format. Please upload a JPEG, PNG, or WebP photo.',
+      });
+    }
+
+    const rawMime = dataUrlMatch[1].toLowerCase();
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    const base64Data = dataUrlMatch[2];
+
+    // Only expose shop catalog matching to authenticated owner/staff users
+    const safeCatalog = isAuthenticatedUser && mode !== 'customer' && Array.isArray(catalog) ? catalog.slice(0, 300) : [];
+    const validCatalogIds = new Set(safeCatalog.map((p) => String(p.id)));
+    const catalogLines = safeCatalog
+      .map((p) => {
+        const tePart = p.nameTe ? ` / ${p.nameTe}` : '';
+        return `ID=${p.id} | Code=${p.productCode || ''} | Name=${p.name}${tePart} | Category=${p.category || ''}`;
+      })
+      .join('\n');
+
+    const langDirective = isTe
+      ? 'Write all human-readable labels, summary, and notes in clear Telugu script (తెలుగు).'
+      : 'Write all human-readable labels, summary, and notes in concise clear English.';
+
+    const prompt = `You are a high-precision visual inventory & product counter inspecting a photo of stacked, lined-up, or grouped products/items in a yard, warehouse, shop rack, or delivery spot (such as precast cement products: well rings/gajulu, door frames/darwaja, window frames/ketikelu, ventilators, slabs, poles, bricks, cement bags, or any everyday products).
+
+Task:
+1. Carefully count EVERY visible individual physical item in the photo (count row by row, layer by layer, stack by stack — do not guess loosely).
+2. Group identical/same-type items together into "items" entries, where each entry has:
+   - "label": clear name of the counted item type
+   - "count": exact integer count of visible units of that item type (>= 0)
+   - "matchedProductId": ${safeCatalog.length > 0 ? 'exact ID from the Shop Catalog below if it clearly matches a product; otherwise ""' : '""'}
+   - "confidence": "high", "medium", or "low"
+   - "notes": brief counting breakdown (e.g. "3 stacks of 4 rings = 12 rings visible")
+3. "totalCount": exact sum of all counted items (integer >= 0). If no countable items are visible, return 0 and explain clearly in "summary".
+4. "confidence": overall confidence ("high", "medium", or "low").
+5. "summary": 1–2 concise sentences explaining how many total items are in that place and how they are arranged.
+6. ${langDirective}
+
+${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
+
+    const countSchema = {
+      type: Type.OBJECT,
+      properties: {
+        totalCount: { type: Type.INTEGER },
+        confidence: { type: Type.STRING },
+        summary: { type: Type.STRING },
+        items: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              label: { type: Type.STRING },
+              count: { type: Type.INTEGER },
+              matchedProductId: { type: Type.STRING },
+              confidence: { type: Type.STRING },
+              notes: { type: Type.STRING },
+            },
+            required: ['label', 'count', 'matchedProductId', 'confidence', 'notes'],
+          },
+        },
+      },
+      required: ['totalCount', 'confidence', 'summary', 'items'],
+    };
+
+    const contentsPayload = {
+      parts: [
+        {
+          inlineData: {
+            mimeType,
+            data: base64Data,
+          },
+        },
+        { text: prompt },
+      ],
+    };
+
+    const modelAttempts: Array<{ model: string; useThinkingLow: boolean }> = [
+      { model: 'gemini-4-hydrogen', useThinkingLow: true },
+      { model: 'gemini-3.1-flash-lite', useThinkingLow: false },
+    ];
+
+    let responseText = '';
+    let lastParsedErr: ParsedGeminiError | null = null;
+
+    for (let i = 0; i < modelAttempts.length; i++) {
+      const { model, useThinkingLow } = modelAttempts[i];
+      try {
+        const response = await ai.models.generateContent({
+          model,
+          contents: contentsPayload,
+          config: {
+            ...(useThinkingLow ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            responseMimeType: 'application/json',
+            responseSchema: countSchema,
+          },
+        });
+        responseText = response.text || '';
+        lastParsedErr = null;
+        break;
+      } catch (err: unknown) {
+        lastParsedErr = parseGeminiError(err);
+        if (i < modelAttempts.length - 1) {
+          await sleep(400);
+        }
+      }
+    }
+
+    if (lastParsedErr) {
+      const formatted = formatCleanAiError(
+        lastParsedErr,
+        isTe,
+        'Could not count items from this photo. Please try again with a clearer photo.',
+        'ఈ ఫోటో నుండి వస్తువులను లెక్కించడం సాధ్యం కాలేదు. దయచేసి స్పష్టమైన ఫోటోతో మళ్లీ ప్రయత్నించండి.'
+      );
+      return res.status(formatted.statusCode).json({ error: formatted.error });
+    }
+
+    const parsed = parseJsonObjectSafe<{
+      totalCount?: unknown;
+      confidence?: unknown;
+      summary?: unknown;
+      items?: unknown[];
+    }>(responseText, {});
+
+    const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+    const normalizedItems = rawItems
+      .slice(0, 30)
+      .map((entry) => {
+        const row = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+        const rawPid = typeof row.matchedProductId === 'string' ? row.matchedProductId.trim() : '';
+        const matchedProductId = validCatalogIds.has(rawPid) ? rawPid : '';
+        const countNum = Math.round(Number(row.count));
+        const count = Number.isFinite(countNum) && countNum >= 0 ? Math.min(100000, countNum) : 0;
+        const confRaw = String(row.confidence || 'medium').toLowerCase();
+        const confidence = confRaw === 'high' || confRaw === 'medium' || confRaw === 'low' ? confRaw : 'medium';
+        return {
+          label: String(row.label || (isTe ? 'వస్తువు' : 'Item')).trim().slice(0, 120),
+          count,
+          matchedProductId,
+          confidence,
+          notes: String(row.notes || '').trim().slice(0, 240),
+        };
+      })
+      .filter((it) => it.count > 0 || it.label.length > 0);
+
+    const sumFromItems = normalizedItems.reduce((acc, it) => acc + it.count, 0);
+    const rawTotal = Math.round(Number(parsed.totalCount));
+    const totalCount =
+      Number.isFinite(rawTotal) && rawTotal >= 0
+        ? Math.min(100000, sumFromItems > 0 ? Math.max(rawTotal, sumFromItems) : rawTotal)
+        : sumFromItems;
+
+    const confRaw = String(parsed.confidence || 'medium').toLowerCase();
+    const confidence = confRaw === 'high' || confRaw === 'medium' || confRaw === 'low' ? confRaw : 'medium';
+    const summary = String(parsed.summary || '').trim().slice(0, 400);
+
+    return res.json({
+      totalCount,
+      confidence,
+      summary,
+      items: normalizedItems,
+    });
+  }
+);
+
 function injectAbsoluteAppPhotoMeta(html: string, req: Request): string {
-  const forwardedProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
-  const proto = forwardedProto || req.protocol || 'https';
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-  if (!host) return html;
-  const origin = `${proto}://${host}`;
+  const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const proto = rawProto === 'http' ? 'http' : 'https';
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  // Strictly validate hostname[:port] to prevent HTML attribute/header injection
+  if (!rawHost || !/^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost) || rawHost.length > 253) {
+    return html;
+  }
+  const origin = `${proto}://${rawHost}`;
   const absoluteAppPhoto = `${origin}/app-logo-hd.png?v=5`;
-  const safePath = String(req.originalUrl || '/').replace(/["<>]/g, '');
-  const absolutePageUrl = `${origin}${safePath}`;
+  const rawPath = String(req.originalUrl || '/').slice(0, 512);
+  const safePath = rawPath
+    .replace(/[\r\n\t"'<>`\\]/g, '')
+    .replace(/&/g, '&amp;');
+  const absolutePageUrl = `${origin}${safePath.startsWith('/') ? safePath : `/${safePath}`}`;
 
   let out = html.replace(/content="\/app-logo-hd\.png(?:\?[^"]*)?"/g, `content="${absoluteAppPhoto}"`);
   if (!/property="og:url"/i.test(out)) {

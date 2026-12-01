@@ -39,6 +39,7 @@ import {
   translateCustomerName,
   translateItemsSummary,
   translatePaymentMethod,
+  translatePersonName,
   translateProductName,
   translateStatus,
   translateSystemText,
@@ -69,6 +70,7 @@ export const BillHistoryPage: React.FC = () => {
     softDeleteBillsBulkAtomic,
     recordRefundAtomic,
     requestBillEditApproval,
+    requestBillDeleteApproval,
     logMessageDispatch,
   } = useBillingData();
   const { isAdmin, activeUid, language, privacyMode } = useAuth();
@@ -82,6 +84,10 @@ export const BillHistoryPage: React.FC = () => {
   const [editRequestReason, setEditRequestReason] = useState('');
   const [requestingEdit, setRequestingEdit] = useState(false);
   const [requestEditErr, setRequestEditErr] = useState<string | null>(null);
+  const [requestDeleteBill, setRequestDeleteBill] = useState<Bill | null>(null);
+  const [deleteRequestReason, setDeleteRequestReason] = useState('');
+  const [requestingDelete, setRequestingDelete] = useState(false);
+  const [requestDeleteErr, setRequestDeleteErr] = useState<string | null>(null);
   const [approvalBanner, setApprovalBanner] = useState<string | null>(null);
   const [paymentModalBill, setPaymentModalBill] = useState<Bill | null>(null);
   const [cancelModalBill, setCancelModalBill] = useState<Bill | null>(null);
@@ -104,6 +110,16 @@ export const BillHistoryPage: React.FC = () => {
       new Set(
         approvalRequests
           .filter((r) => r.requestType === 'bill_edit' && r.status === 'pending' && r.billId)
+          .map((r) => r.billId!)
+      ),
+    [approvalRequests]
+  );
+
+  const pendingDeleteBillIdSet = useMemo(
+    () =>
+      new Set(
+        approvalRequests
+          .filter((r) => r.requestType === 'bill_delete' && r.status === 'pending' && r.billId)
           .map((r) => r.billId!)
       ),
     [approvalRequests]
@@ -639,6 +655,11 @@ export const BillHistoryPage: React.FC = () => {
                   bill.billStatus === 'active' &&
                   !isApprovedToEdit &&
                   pendingEditBillIdSet.has(bill.id);
+                const isWaitingDeleteApproval =
+                  !isAdmin &&
+                  isOwnBill &&
+                  bill.billStatus === 'active' &&
+                  pendingDeleteBillIdSet.has(bill.id);
                 return (
                   <div
                     key={bill.id}
@@ -724,7 +745,9 @@ export const BillHistoryPage: React.FC = () => {
                       </span>
                       <span className="truncate max-w-[140px]">
                         {tr(language, 'By:', 'ద్వారా:')}{' '}
-                        <strong className="font-semibold text-[#0A2240] dark:text-slate-200">{bill.createdByName}</strong>
+                        <strong className="font-semibold text-[#0A2240] dark:text-slate-200">
+                          {translatePersonName(bill.createdByName, language)}
+                        </strong>
                         {!isOwnBill && isAdmin ? ` (${tr(language, 'Staff', 'సిబ్బంది')})` : ''}
                       </span>
                     </div>
@@ -825,6 +848,26 @@ export const BillHistoryPage: React.FC = () => {
                           {tr(language, 'Cancel', 'రద్దు')}
                         </button>
                       )}
+                      {!isAdmin && isOwnBill && bill.billStatus === 'active' && isWaitingDeleteApproval && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#FCE8E6] border border-[#F5C6C0] text-[#C23B2B] text-[11px] font-bold">
+                          <Clock className="w-3 h-3" />
+                          {tr(language, 'Delete Pending Approval', 'తొలగింపు ఆమోదం పెండింగ్')}
+                        </span>
+                      )}
+                      {!isAdmin && isOwnBill && bill.billStatus === 'active' && !isWaitingDeleteApproval && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRequestDeleteErr(null);
+                            setDeleteRequestReason('');
+                            setRequestDeleteBill(bill);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#F5C6C0] bg-[#FCE8E6] hover:bg-rose-100 text-[#C23B2B] text-[11px] font-bold"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          {tr(language, 'Request Delete', 'తొలగింపు అభ్యర్థించు')}
+                        </button>
+                      )}
                       {isAdmin && (
                         <button
                           type="button"
@@ -890,6 +933,11 @@ export const BillHistoryPage: React.FC = () => {
                       bill.billStatus === 'active' &&
                       !isApprovedToEdit &&
                       pendingEditBillIdSet.has(bill.id);
+                    const isWaitingDeleteApproval =
+                      !isAdmin &&
+                      isOwnBill &&
+                      bill.billStatus === 'active' &&
+                      pendingDeleteBillIdSet.has(bill.id);
                     return (
                       <tr
                         key={bill.id}
@@ -980,7 +1028,9 @@ export const BillHistoryPage: React.FC = () => {
                           </span>
                         </td>
                         <td className="py-3 px-4 text-[#6D665E] dark:text-slate-300 whitespace-nowrap">
-                          <span className="font-semibold text-[#0A2240] dark:text-slate-200">{bill.createdByName}</span>
+                          <span className="font-semibold text-[#0A2240] dark:text-slate-200">
+                            {translatePersonName(bill.createdByName, language)}
+                          </span>
                           {isAdmin && !isOwnBill && (
                             <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[#FDF3DF] dark:bg-amber-950/60 text-[#9A4307] dark:text-amber-300 text-[10px] font-bold">
                               {tr(language, 'Staff', 'సిబ్బంది')}
@@ -1105,6 +1155,27 @@ export const BillHistoryPage: React.FC = () => {
                                 className="p-1.5 rounded-md border border-[#F5C6C0] dark:border-rose-800 text-[#C23B2B] dark:text-rose-300 hover:bg-[#FCE8E6] dark:hover:bg-rose-950/50"
                               >
                                 <Ban className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {!isAdmin && isOwnBill && bill.billStatus === 'active' && isWaitingDeleteApproval && (
+                              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#FCE8E6] border border-[#F5C6C0] text-[#C23B2B] text-[11px] font-semibold">
+                                <Clock className="w-3 h-3" />
+                                {tr(language, 'Delete Pending', 'తొలగింపు పెండింగ్')}
+                              </span>
+                            )}
+                            {!isAdmin && isOwnBill && bill.billStatus === 'active' && !isWaitingDeleteApproval && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRequestDeleteErr(null);
+                                  setDeleteRequestReason('');
+                                  setRequestDeleteBill(bill);
+                                }}
+                                title={tr(language, 'Request Owner Approval to Delete Bill', 'బిల్ తొలగించడానికి యజమాని ఆమోదం అభ్యర్థించండి')}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#F5C6C0] bg-[#FCE8E6] hover:bg-rose-100 text-[#C23B2B] text-[11px] font-semibold"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                {tr(language, 'Request Delete', 'తొలగింపు అభ్యర్థించు')}
                               </button>
                             )}
                             {isAdmin && (
@@ -1489,8 +1560,116 @@ export const BillHistoryPage: React.FC = () => {
         />
       )}
 
-      {/* Delete Bill Confirmation Modal (Soft Delete to 10-Day Recovery Bin) */}
-      {deleteModalBill && (
+      {/* Staff Request Bill Deletion Approval Modal */}
+      {!isAdmin && requestDeleteBill && (
+        <ModalPortal>
+          <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/55 p-2 sm:p-4 overflow-y-auto">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setRequestingDelete(true);
+                setRequestDeleteErr(null);
+                try {
+                  await requestBillDeleteApproval({
+                    billId: requestDeleteBill.id,
+                    reason: deleteRequestReason,
+                  });
+                  setApprovalBanner(
+                    tr(
+                      language,
+                      `Delete request sent to Owner for ${requestDeleteBill.billNumber}. Once the Owner accepts, this bill will be deleted directly.`,
+                      `${requestDeleteBill.billNumber} తొలగించడానికి యజమానికి అభ్యర్థన పంపబడింది. యజమాని ఆమోదించిన వెంటనే ఈ బిల్ నేరుగా తొలగించబడుతుంది.`
+                    )
+                  );
+                  setRequestDeleteBill(null);
+                } catch (err) {
+                  setRequestDeleteErr(
+                    err instanceof Error
+                      ? err.message
+                      : tr(language, 'Failed to send delete request.', 'తొలగింపు అభ్యర్థన పంపడం విఫలమైంది.')
+                  );
+                } finally {
+                  setRequestingDelete(false);
+                }
+              }}
+              className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-[#F5C6C0] dark:border-rose-900/60 shadow-2xl p-5 space-y-4 max-h-[92dvh] overflow-y-auto font-sans"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-display font-bold text-[#0A2240] dark:text-slate-100">
+                    {tr(language, 'Request Bill Deletion', 'బిల్ తొలగింపు అభ్యర్థించండి')}
+                  </h3>
+                  <p className="text-xs text-[#6D665E] dark:text-slate-400 mt-1">
+                    {requestDeleteBill.billNumber} · {translateCustomerName(requestDeleteBill.customerName, language)} ·{' '}
+                    <span className="font-display font-bold text-[#0A2240] dark:text-white">
+                      {formatCurrency(requestDeleteBill.grandTotal)}
+                    </span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRequestDeleteBill(null)}
+                  className="p-1 text-[#8A8279] hover:text-[#0A2240] dark:hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="rounded-xl bg-[#FCE8E6] dark:bg-rose-950/40 border border-[#F5C6C0] dark:border-rose-900/60 p-3 text-xs text-[#9B1C1C] dark:text-rose-200 leading-relaxed">
+                {tr(
+                  language,
+                  'Bills cannot be deleted directly by staff once created. Send this request to the Owner — as soon as the Owner approves, the bill will be deleted automatically and stock restored.',
+                  'బిల్ సృష్టించిన తర్వాత సిబ్బంది నేరుగా తొలగించలేరు. ఈ అభ్యర్థనను యజమానికి పంపండి — యజమాని ఆమోదించిన వెంటనే బిల్ నేరుగా తొలగించబడుతుంది.'
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#6D665E] dark:text-slate-400 mb-1">
+                  {tr(language, 'Reason for deletion *', 'తొలగించడానికి కారణం *')}
+                </label>
+                <textarea
+                  rows={2}
+                  required
+                  value={deleteRequestReason}
+                  onChange={(e) => setDeleteRequestReason(e.target.value)}
+                  placeholder={tr(language, 'e.g. Duplicate bill or customer cancelled order', 'ఉదా. డూప్లికేట్ బిల్ లేదా కస్టమర్ ఆర్డర్ రద్దు చేశారు')}
+                  className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-[#0A2240] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#C23B2B]"
+                />
+              </div>
+
+              {requestDeleteErr && (
+                <div className="rounded-xl bg-[#FCE8E6] dark:bg-rose-950/50 border border-[#F5C6C0] p-2.5 text-xs text-[#C23B2B]">
+                  {requestDeleteErr}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={requestingDelete}
+                  onClick={() => setRequestDeleteBill(null)}
+                  className="px-4 py-2 text-xs font-semibold rounded-xl border border-[#E5DDD3] dark:border-slate-700 text-[#0A2240] dark:text-slate-300"
+                >
+                  {tr(language, 'Cancel', 'రద్దు')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={requestingDelete || !deleteRequestReason.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#C23B2B] hover:bg-[#A32E20] text-white disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {requestingDelete
+                    ? tr(language, 'Sending...', 'పంపుతోంది...')
+                    : tr(language, 'Ask Owner Approval', 'యజమాని ఆమోదం కోరండి')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </ModalPortal>
+      )}
+
+      {/* Delete Bill Confirmation Modal (Admin Only — Soft Delete to 10-Day Recovery Bin) */}
+      {isAdmin && deleteModalBill && (
         <ModalPortal>
         <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/55 p-2 sm:p-4 overflow-y-auto">
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-[#F5C6C0] dark:border-rose-900/60 shadow-2xl p-5 space-y-4 max-h-[92dvh] overflow-y-auto">
@@ -1571,8 +1750,8 @@ export const BillHistoryPage: React.FC = () => {
         </ModalPortal>
       )}
 
-      {/* Bulk Delete Selected Bills Modal */}
-      {bulkDeleteModalOpen && visibleSelectedBills.length > 0 && (
+      {/* Bulk Delete Selected Bills Modal (Admin Only) */}
+      {isAdmin && bulkDeleteModalOpen && visibleSelectedBills.length > 0 && (
         <ModalPortal>
         <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center bg-black/55 p-2 sm:p-4 overflow-y-auto">
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-[#F5C6C0] dark:border-rose-900/60 shadow-2xl p-5 space-y-4 max-h-[92dvh] overflow-y-auto">
@@ -1904,7 +2083,7 @@ const EditBillModal: React.FC<{
               {tr(language, 'Edit Bill', 'బిల్ సవరించు')} · {isAdmin ? getBillVerificationBarcode(bill) : bill.billNumber}
             </h3>
             <p className="text-[11px] text-[#E5DDD3]">
-              {tr(language, 'Created by', 'చేసినవారు:')} {bill.createdByName} ·{' '}
+              {tr(language, 'Created by', 'చేసినవారు:')} {translatePersonName(bill.createdByName, language)} ·{' '}
               {tr(language, 'Modify prices, quantities, customer & payment', 'ధరలు, పరిమాణాలు, కస్టమర్ & చెల్లింపు మార్చండి')}
             </p>
           </div>

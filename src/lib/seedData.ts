@@ -6,43 +6,56 @@ export const DEFAULT_BUSINESS_ID = 'slp_main';
 export const LEGACY_DEFAULT_BUSINESS_LOGO = '/assets/aistudio/Screenshot_2026-11-19-20-18-11-98_0982bb9e9580655b32fc37322556fc15_366049ad.jpg';
 export const DEFAULT_BUSINESS_LOGO = '/app-logo-hd.png?v=5';
 export const DEFAULT_WATERMARK_LOGO = '/app-logo-watermark.png?v=5';
-export const BOOT_ADMIN_EMAIL = 'armuripradeepkumar@gmail.com';
+export const DEFAULT_BUSINESS_LOGO_TE = '/app-logo-hd-te.svg?v=2';
+export const DEFAULT_WATERMARK_LOGO_TE = '/app-logo-watermark-te.svg?v=2';
+export const DEFAULT_BRAND_VIDEO_URL = '/assets/aistudio/gemini_generated_video_3d755bb5_5caedd59.mp4';
+export const BOOT_ADMIN_EMAILS = [
+  'armuripradeepkumar@gmail.com',
+  'armuruprasad@gmail.com',
+] as const;
+export const BOOT_ADMIN_EMAIL = BOOT_ADMIN_EMAILS[0];
 
-export function resolveBusinessLogoUrl(logoUrl?: string | null): string {
+export function isBootAdminEmail(email?: string | null): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  return Boolean(clean && (BOOT_ADMIN_EMAILS as readonly string[]).includes(clean));
+}
+
+const DEFAULT_LOGO_PATTERN = /^\/app-logo-(?:hd|watermark)(?:-te)?\.(?:png|svg)(?:\?.*)?$/i;
+
+export function resolveBusinessLogoUrl(
+  logoUrl?: string | null,
+  language: 'en' | 'te' = 'en'
+): string {
   const trimmed = (logoUrl || '').trim();
-  if (
-    !trimmed ||
-    trimmed === LEGACY_DEFAULT_BUSINESS_LOGO ||
-    /^\/app-logo-(?:hd|watermark)\.png(?:\?.*)?$/i.test(trimmed)
-  ) {
-    return DEFAULT_BUSINESS_LOGO;
+  if (!trimmed || trimmed === LEGACY_DEFAULT_BUSINESS_LOGO || DEFAULT_LOGO_PATTERN.test(trimmed)) {
+    return language === 'te' ? DEFAULT_BUSINESS_LOGO_TE : DEFAULT_BUSINESS_LOGO;
   }
   return trimmed;
 }
 
-export function resolveWatermarkLogoUrl(logoUrl?: string | null): string {
+export function resolveWatermarkLogoUrl(
+  logoUrl?: string | null,
+  language: 'en' | 'te' = 'en'
+): string {
   const trimmed = (logoUrl || '').trim();
-  if (
-    !trimmed ||
-    trimmed === LEGACY_DEFAULT_BUSINESS_LOGO ||
-    /^\/app-logo-(?:hd|watermark)\.png(?:\?.*)?$/i.test(trimmed)
-  ) {
-    return DEFAULT_WATERMARK_LOGO;
+  if (!trimmed || trimmed === LEGACY_DEFAULT_BUSINESS_LOGO || DEFAULT_LOGO_PATTERN.test(trimmed)) {
+    return language === 'te' ? DEFAULT_WATERMARK_LOGO_TE : DEFAULT_WATERMARK_LOGO;
   }
   return trimmed;
 }
 
 export function getCopyrightNotice(businessName?: string | null, language: 'en' | 'te' = 'en'): string {
   const year = new Date().getFullYear();
+  const clean = (businessName || '').trim();
+  const isDefaultBiz =
+    !clean ||
+    /^sri lakshmi penchil narasimha swamy cement works?$/i.test(clean) ||
+    clean.includes('శ్రీ లక్ష్మి పెంచిల్');
   if (language === 'te') {
-    const clean = (businessName || '').trim();
-    const owner =
-      !clean || clean.toLowerCase() === 'sri lakshmi penchil narasimha swamy cement work'
-        ? 'శ్రీ లక్ష్మి పెంచిల్ నరసింహ స్వామి సిమెంట్ వర్క్స్'
-        : clean;
+    const owner = isDefaultBiz ? 'శ్రీ లక్ష్మి పెంచిల్ నరసింహ స్వామి సిమెంట్ వర్క్స్' : clean;
     return `© ${year} ${owner}. సర్వ హక్కులు ప్రత్యేకించబడినవి.`;
   }
-  const owner = (businessName || '').trim() || 'Sri Lakshmi Penchil Narasimha Swamy Cement Work';
+  const owner = isDefaultBiz ? 'Sri Lakshmi Penchil Narasimha Swamy Cement Work' : clean;
   return `© ${year} ${owner}. All Rights Reserved.`;
 }
 
@@ -328,9 +341,120 @@ export function parseVariants(variantsSummary?: string): ProductVariant[] {
     .filter((v): v is ProductVariant => v !== null);
 }
 
+const verifiedAdminUidsThisSession = new Set<string>();
+
+async function ensureBootAdminRecords(adminUid: string, adminEmail: string, adminName: string): Promise<void> {
+  if (!adminUid || verifiedAdminUidsThisSession.has(adminUid)) return;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  verifiedAdminUidsThisSession.add(adminUid);
+  const cleanEmail = adminEmail.trim().toLowerCase();
+  const cleanName = (adminName || 'A. Prasad (Admin)').trim().slice(0, 120);
+  try {
+    const bizRef = doc(db, 'businesses', DEFAULT_BUSINESS_ID);
+    const adminRef = doc(db, 'admins', adminUid);
+    const userRef = doc(db, 'users', adminUid);
+    const [bizSnap, adminSnap, userSnap] = await Promise.all([
+      getDoc(bizRef).catch(() => null),
+      getDoc(adminRef).catch(() => null),
+      getDoc(userRef).catch(() => null),
+    ]);
+    const bizData = bizSnap && bizSnap.exists()
+      ? (bizSnap.data() as { ownerUid?: string; authorizedUids?: string[]; authorizedEmails?: string[] })
+      : null;
+    const ownerUid = bizData?.ownerUid || adminUid;
+    const existingAuthUids = Array.isArray(bizData?.authorizedUids) ? bizData.authorizedUids.filter((u): u is string => typeof u === 'string' && u.length > 0) : [];
+    const mergedAuthUids = Array.from(new Set([ownerUid, adminUid, ...existingAuthUids])).slice(0, 25);
+    const existingAuthEmails = Array.isArray(bizData?.authorizedEmails)
+      ? bizData.authorizedEmails.filter((e): e is string => typeof e === 'string' && e.length > 0).map((e) => e.toLowerCase())
+      : [];
+    const mergedAuthEmails = Array.from(new Set([...BOOT_ADMIN_EMAILS, cleanEmail, ...existingAuthEmails])).slice(0, 25);
+
+    const batch = writeBatch(db);
+    let hasWrites = false;
+    if (adminSnap && !adminSnap.exists()) {
+      batch.set(adminRef, {
+        uid: adminUid,
+        email: cleanEmail,
+        businessId: DEFAULT_BUSINESS_ID,
+        createdAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    }
+    if (userSnap && !userSnap.exists()) {
+      batch.set(userRef, {
+        uid: adminUid,
+        email: cleanEmail,
+        displayName: cleanName,
+        role: 'admin',
+        status: 'active',
+        businessId: DEFAULT_BUSINESS_ID,
+        ownerUid,
+        authorizedUids: mergedAuthUids,
+        canEditBills: true,
+        canCancelBills: true,
+        canViewReports: true,
+        canManageProducts: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      hasWrites = true;
+    } else if (userSnap && userSnap.exists()) {
+      const data = userSnap.data() as {
+        role?: string;
+        status?: string;
+        businessId?: string;
+        canEditBills?: boolean;
+        canCancelBills?: boolean;
+        canViewReports?: boolean;
+        canManageProducts?: boolean;
+      };
+      if (
+        data.role !== 'admin' ||
+        data.status !== 'active' ||
+        data.businessId !== DEFAULT_BUSINESS_ID ||
+        data.canEditBills !== true ||
+        data.canCancelBills !== true ||
+        data.canViewReports !== true ||
+        data.canManageProducts !== true
+      ) {
+        batch.update(userRef, {
+          role: 'admin',
+          status: 'active',
+          businessId: DEFAULT_BUSINESS_ID,
+          canEditBills: true,
+          canCancelBills: true,
+          canViewReports: true,
+          canManageProducts: true,
+          updatedAt: serverTimestamp(),
+        });
+        hasWrites = true;
+      }
+    }
+    if (bizSnap && bizSnap.exists()) {
+      const missingUid = !existingAuthUids.includes(adminUid);
+      const missingEmail = mergedAuthEmails.some((e) => !existingAuthEmails.includes(e));
+      if (missingUid || missingEmail) {
+        batch.update(bizRef, {
+          authorizedUids: mergedAuthUids,
+          authorizedEmails: mergedAuthEmails,
+          updatedAt: serverTimestamp(),
+        });
+        hasWrites = true;
+      }
+    }
+    if (hasWrites) {
+      await batch.commit();
+    }
+  } catch (err) {
+    verifiedAdminUidsThisSession.delete(adminUid);
+    console.warn('Boot admin record verification skipped:', err);
+  }
+}
+
 export async function ensureBusinessSeeded(adminUid: string, adminEmail: string, adminName: string): Promise<void> {
   try {
     if (localStorage.getItem('slp_seeded_biz_ok') === '1') {
+      await ensureBootAdminRecords(adminUid, adminEmail, adminName);
       return;
     }
   } catch {
@@ -345,6 +469,7 @@ export async function ensureBusinessSeeded(adminUid: string, adminEmail: string,
       } catch {
         // ignore
       }
+      await ensureBootAdminRecords(adminUid, adminEmail, adminName);
       return;
     }
     const snap = await getDoc(bizRef);
@@ -354,12 +479,13 @@ export async function ensureBusinessSeeded(adminUid: string, adminEmail: string,
       } catch {
         // ignore
       }
+      await ensureBootAdminRecords(adminUid, adminEmail, adminName);
       return;
     }
 
     const batch = writeBatch(db);
     const authorizedUids = [adminUid];
-    const authorizedEmails = [adminEmail.toLowerCase()];
+    const authorizedEmails = Array.from(new Set([...BOOT_ADMIN_EMAILS, adminEmail.toLowerCase()])).slice(0, 25);
 
     batch.set(bizRef, {
       id: DEFAULT_BUSINESS_ID,

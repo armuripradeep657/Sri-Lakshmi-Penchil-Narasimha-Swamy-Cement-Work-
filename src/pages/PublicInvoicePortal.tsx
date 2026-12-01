@@ -25,7 +25,8 @@ import {
 } from '../lib/barcodeAndBillImage';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
 import { LegalFooterLinks } from '../components/LegalModals';
-import { DEFAULT_BUSINESS_LOGO, DEFAULT_WATERMARK_LOGO } from '../lib/seedData';
+import { ProductItemCounter } from '../components/ProductItemCounter';
+import { resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from '../lib/seedData';
 import { Bill, BillItem, Business, Language, PublicInvoice, UpiSetting } from '../types/billing';
 import {
   formatAppDate,
@@ -285,7 +286,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
       phone: invoice.businessPhone,
       address: invoice.businessAddress,
       gstin: invoice.businessGstin,
-      logoUrl: DEFAULT_BUSINESS_LOGO,
+      logoUrl: resolveBusinessLogoUrl(undefined, language),
       ownerUid: invoice.ownerUid,
       authorizedUids: [],
     };
@@ -341,7 +342,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
     }
 
     const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
-    const wmLogo = await loadFadedWatermarkDataUrl(DEFAULT_WATERMARK_LOGO, false, 0.12);
+    const wmLogo = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(undefined, 'en'), false, 0.12);
     if (wmLogo) {
       pdf.addImage(wmLogo, 'PNG', 55, 108, 100, 100);
     }
@@ -500,7 +501,8 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
     }
   };
 
-  const portalLogo = DEFAULT_BUSINESS_LOGO;
+  const portalLogo = resolveBusinessLogoUrl(undefined, language);
+  const portalWatermark = resolveWatermarkLogoUrl(undefined, language);
 
   if (loading) {
     return (
@@ -510,7 +512,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
           className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
         >
           <img
-            src={DEFAULT_WATERMARK_LOGO}
+            src={portalWatermark}
             alt=""
             referrerPolicy="no-referrer"
             className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
@@ -533,7 +535,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
           className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
         >
           <img
-            src={DEFAULT_WATERMARK_LOGO}
+            src={portalWatermark}
             alt=""
             referrerPolicy="no-referrer"
             className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
@@ -562,7 +564,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
         className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
       >
         <img
-          src={DEFAULT_WATERMARK_LOGO}
+          src={portalWatermark}
           alt=""
           referrerPolicy="no-referrer"
           className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
@@ -589,7 +591,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-[#F6F1EA] text-[#0A2240] text-xs font-semibold hover:bg-[#EFE8DF]"
             >
               <Globe className="w-3.5 h-3.5 text-[#9A4307]" />
-              {language === 'te' ? 'ఇంగ్లీష్' : 'తెలుగు'}
+              {language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}
             </button>
             <button
               onClick={handleSharePaymentLink}
@@ -663,7 +665,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
               className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
             >
               <img
-                src={DEFAULT_WATERMARK_LOGO}
+                src={portalWatermark}
                 alt=""
                 referrerPolicy="no-referrer"
                 className="w-64 h-64 sm:w-80 sm:h-80 bg-transparent object-contain opacity-[0.13] mix-blend-multiply select-none"
@@ -890,6 +892,17 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
             </div>
           </div>
         </div>
+
+        {/* Customer AI Item Counter (Count-Only Mode, Enabled by Business Owner) */}
+        {invoice.enableCustomerItemCounter !== false && (
+          <div className="no-print">
+            <ProductItemCounter
+              mode="customer"
+              language={language}
+              publicInvoiceToken={invoice.token}
+            />
+          </div>
+        )}
 
         <footer className="text-center text-xs text-[#6D665E] pt-1 pb-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
           <span>{getCopyrightNoticeLocalized(invoice.businessName, language)}</span>

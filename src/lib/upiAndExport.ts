@@ -15,6 +15,8 @@ import {
   translateCustomerName,
   translateFooterMessage,
   translatePaymentMethod,
+  translatePersonName,
+  translateProprietor,
   translateVariantLabel,
 } from './i18n';
 
@@ -150,7 +152,7 @@ export async function generateA4InvoicePdf(params: {
   }
 
   // Centered paper background logo watermark (box-free transparent)
-  const wmLogoUrl = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl), false, 0.12);
+  const wmLogoUrl = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'en'), false, 0.12);
   if (wmLogoUrl) {
     doc.addImage(wmLogoUrl, 'PNG', 55, 108, 100, 100);
   }
@@ -162,19 +164,21 @@ export async function generateA4InvoicePdf(params: {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
-  doc.text(business.name || 'Sri Lakshmi Penchil Narasimha Swamy Cement Work', 14, 15);
+  doc.text(translateBusinessName(business.name, 'en'), 14, 15);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
+  const enProprietor = translateProprietor(business.proprietor, 'en');
+  const enAddress = translateAddress(business.address, 'en');
   const contactLine = [
-    business.proprietor ? `Proprietor: ${business.proprietor}` : '',
+    enProprietor ? `Proprietor: ${enProprietor}` : '',
     business.phone ? `Ph: ${business.phone}` : '',
   ]
     .filter(Boolean)
     .join('  |  ');
   doc.text(contactLine, 14, 22);
-  if (business.address) {
-    doc.text(business.address, 14, 28);
+  if (enAddress) {
+    doc.text(enAddress, 14, 28);
   }
 
   doc.setFont('helvetica', 'bold');
@@ -192,7 +196,7 @@ export async function generateA4InvoicePdf(params: {
   doc.text('BILL TO:', 14, 46);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(10);
-  doc.text(bill.customerName, 14, 52);
+  doc.text(translateCustomerName(bill.customerName, 'en'), 14, 52);
   if (bill.customerMobile) doc.text(`Mobile: ${bill.customerMobile}`, 14, 57);
   if (bill.customerAddress) doc.text(`Address: ${bill.customerAddress}`, 14, 62);
 
@@ -201,7 +205,7 @@ export async function generateA4InvoicePdf(params: {
   doc.text('PAYMENT STATUS:', 196, 46, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.text(`${bill.paymentStatus.toUpperCase()} (${bill.paymentMethod})`, 196, 52, { align: 'right' });
-  doc.text(`Created By: ${bill.createdByName}`, 196, 57, { align: 'right' });
+  doc.text(`Created By: ${translatePersonName(bill.createdByName, 'en')}`, 196, 57, { align: 'right' });
 
   // Items table
   const tableRows = items.map((item, index) => [
@@ -410,7 +414,7 @@ async function renderTeluguThermalReceiptCanvas(params: {
   const { bill, items, business, paperWidth, upi, showLogo, showQrCode, footerMessage, products } = params;
   const widthPx = paperWidth === '58mm' ? 384 : 520;
   const pad = 22;
-  const resolvedLogoUrl = showLogo ? resolveBusinessLogoUrl(business.logoUrl) : '';
+  const resolvedLogoUrl = showLogo ? resolveBusinessLogoUrl(business.logoUrl, 'te') : '';
   const hasQr = bill.pendingBalance > 0 && showQrCode && Boolean(upi?.upiId);
   const extraRowsCount =
     ((bill.labourCharge || 0) > 0 ? 1 : 0) + ((bill.autoCharge || 0) > 0 ? 1 : 0);
@@ -595,7 +599,7 @@ async function renderTeluguThermalReceiptCanvas(params: {
   if (fCtx) {
     fCtx.fillStyle = '#FFFFFF';
     fCtx.fillRect(0, 0, finalCanvas.width, finalCanvas.height);
-    const wmData = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl), true, 0.14);
+    const wmData = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'te'), true, 0.14);
     if (wmData) {
       const wmImg = new Image();
       wmImg.src = wmData;
@@ -667,7 +671,7 @@ export async function generateThermalReceiptPdf(params: {
 
   const margin = 4;
   const contentWidth = widthMm - margin * 2;
-  const resolvedLogoUrl = resolveBusinessLogoUrl(business.logoUrl);
+  const resolvedLogoUrl = resolveBusinessLogoUrl(business.logoUrl, 'en');
   const logoDataUrl = showLogo && resolvedLogoUrl ? await loadMonochromeLogoDataUrl(resolvedLogoUrl) : null;
   const extraThermalRows =
     ((bill.labourCharge || 0) > 0 ? 1 : 0) + ((bill.autoCharge || 0) > 0 ? 1 : 0);
@@ -683,7 +687,7 @@ export async function generateThermalReceiptPdf(params: {
     format: [widthMm, estHeight],
   });
 
-  const thermalWm = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl), true, 0.14);
+  const thermalWm = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'en'), true, 0.14);
   let y = 7;
   const centerX = widthMm / 2;
   if (thermalWm) {
@@ -699,7 +703,7 @@ export async function generateThermalReceiptPdf(params: {
 
   doc.setFont('courier', 'bold');
   doc.setFontSize(paperWidth === '58mm' ? 8.5 : 10);
-  const titleLines = doc.splitTextToSize(business.name || 'Sri Lakshmi Penchil Narasimha Swamy Cement Work', contentWidth);
+  const titleLines = doc.splitTextToSize(translateBusinessName(business.name, 'en'), contentWidth);
   doc.text(titleLines, centerX, y, { align: 'center' });
   y += titleLines.length * 4;
 

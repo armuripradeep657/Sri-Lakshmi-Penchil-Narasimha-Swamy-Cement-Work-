@@ -291,8 +291,8 @@ export async function generateShareableBillImage(params: {
 
   // Logo (Uncropped HD Badge in Header + Box-Free Transparent Watermark in Paper Center)
   const [logoImg, wmImg] = await Promise.all([
-    loadImageSafe(resolveBusinessLogoUrl(business.logoUrl)),
-    loadImageSafe(resolveWatermarkLogoUrl(business.logoUrl)),
+    loadImageSafe(resolveBusinessLogoUrl(business.logoUrl, language)),
+    loadImageSafe(resolveWatermarkLogoUrl(business.logoUrl, language)),
   ]);
   const centerWm = wmImg || logoImg;
   if (centerWm) {

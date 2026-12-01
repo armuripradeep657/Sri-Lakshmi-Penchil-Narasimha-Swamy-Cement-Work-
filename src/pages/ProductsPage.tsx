@@ -26,6 +26,7 @@ import {
 import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/apiClient';
+import { auth } from '../lib/firebase';
 import { parseVariants } from '../lib/seedData';
 import { Product } from '../types/billing';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
@@ -34,6 +35,7 @@ import {
   tr,
   translateCategory,
   translateProductName,
+  translateProductNameToTelugu,
   translateUnit,
   translateVariantLabel,
 } from '../lib/i18n';
@@ -279,7 +281,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
             onChange={(e) => setSearch(e.target.value)}
             placeholder={tr(
               language,
-              'Search products in English, తెలుగు, code, or barcode...',
+              'Search products by name, code, or barcode...',
               'ఉత్పత్తి పేరు, కోడ్ లేదా బార్‌కోడ్ ద్వారా వెతకండి...'
             )}
             className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
@@ -293,9 +295,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
           <option value="All">{tr(language, 'All Categories', 'అన్ని వర్గాలు')}</option>
           {categories.map((c) => (
             <option key={c.id} value={c.name}>
-              {language === 'te'
-                ? translateCategory(c.name, categories, 'te')
-                : `${c.name}${c.nameTe ? ` (${c.nameTe})` : ''}`}
+              {translateCategory(c.name, categories, language)}
             </option>
           ))}
         </select>
@@ -372,11 +372,6 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
                       <h3 className="text-sm font-bold text-[#0A2240] dark:text-white truncate">
                         {translateProductName(product, language)}
                       </h3>
-                      {language !== 'te' && product.nameTe && (
-                        <div className="text-xs font-medium text-[#9A4307] dark:text-sky-400 truncate">
-                          {product.nameTe}
-                        </div>
-                      )}
                       <div className="text-[11px] text-[#6D665E] mt-0.5">
                         {translateCategory(product.category, categories, language)} ·{' '}
                         <span className="font-mono">{product.productCode}</span>
@@ -820,6 +815,10 @@ const ProductEditorModal: React.FC<{
   const [sizeRows, setSizeRows] = useState<SizeRow[]>(() => variantsToSizeRows(initial.variantsSummary));
   const [imageSize, setImageSize] = useState<'1K' | '2K' | '4K'>('1K');
   const [translating, setTranslating] = useState(false);
+  const [translateHint, setTranslateHint] = useState<{ type: 'ai' | 'offline' | 'err'; text: string } | null>(null);
+  const nameTeManuallyEditedRef = useRef<boolean>(Boolean(initial.nameTe?.trim()));
+  const lastTranslatedNameRef = useRef<string>(initial.name?.trim() || '');
+  const translateReqIdRef = useRef<number>(0);
   const [generatingImg, setGeneratingImg] = useState(false);
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
@@ -990,26 +989,110 @@ const ProductEditorModal: React.FC<{
     );
   };
 
-  const handleTranslateTe = async () => {
-    if (!form.name.trim()) return;
-    setTranslating(true);
-    setPhotoError(null);
-    try {
-      const res = await apiFetch('/api/ai/quick-assist', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ task: 'translate_telugu', input: form.name }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error);
-      setForm((f) => ({ ...f, nameTe: data.text }));
-    } catch (err) {
-      setPhotoError(
-        err instanceof Error ? err.message : tr(language, 'Translation unavailable.', 'అనువాదం అందుబాటులో లేదు.')
-      );
-    } finally {
+  const runTeluguTranslation = useCallback(
+    async (sourceName: string, explicitClick = false) => {
+      const cleanName = sourceName.trim();
+      if (!cleanName) {
+        translateReqIdRef.current += 1;
+        lastTranslatedNameRef.current = '';
+        if (explicitClick) {
+          setTranslateHint({
+            type: 'err',
+            text: tr(language, 'Enter the English Product Name first.', 'ముందుగా ఇంగ్లీష్ ఉత్పత్తి పేరు నమోదు చేయండి.'),
+          });
+        }
+        return;
+      }
+
+      const reqId = ++translateReqIdRef.current;
+      lastTranslatedNameRef.current = cleanName;
+
+      // Immediately show instant dictionary/phonetic Telugu translation so the user never waits on blank text
+      const instantOfflineTe = translateProductNameToTelugu(cleanName);
+      if (instantOfflineTe && !nameTeManuallyEditedRef.current) {
+        setForm((prev) => ({ ...prev, nameTe: instantOfflineTe }));
+      }
+
+      setTranslating(true);
+      setTranslateHint(null);
+
+      // Upgrade seamlessly with live AI Telugu translation when online and authenticated
+      if (navigator.onLine && auth.currentUser) {
+        try {
+          const res = await apiFetch('/api/ai/quick-assist', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ task: 'translate_telugu', input: cleanName }),
+          });
+          if (reqId !== translateReqIdRef.current) return;
+          const data = await res.json().catch(() => ({}));
+          const translated = typeof data?.text === 'string' ? data.text.trim() : '';
+          if (res.ok && translated && /[\u0C00-\u0C7F]/.test(translated)) {
+            if (!nameTeManuallyEditedRef.current || explicitClick) {
+              setForm((prev) => ({ ...prev, nameTe: translated }));
+            }
+            setTranslateHint({
+              type: 'ai',
+              text: tr(language, 'Auto-translated to Telugu.', 'తెలుగులోకి స్వయంచాలకంగా అనువదించబడింది.'),
+            });
+            setTranslating(false);
+            return;
+          }
+        } catch {
+          // Fall back cleanly to instant offline Telugu translation below
+        }
+      }
+
+      if (reqId !== translateReqIdRef.current) return;
+
+      if (instantOfflineTe) {
+        if (!nameTeManuallyEditedRef.current || explicitClick) {
+          setForm((prev) => ({ ...prev, nameTe: instantOfflineTe }));
+        }
+        setTranslateHint({
+          type: 'offline',
+          text: tr(
+            language,
+            'Telugu translation applied — edit if needed.',
+            'తెలుగు అనువాదం వర్తింపజేయబడింది — అవసరమైతే సవరించండి.'
+          ),
+        });
+      } else if (explicitClick) {
+        setTranslateHint({
+          type: 'err',
+          text: tr(language, 'Translation unavailable. Please type Telugu name manually.', 'అనువాదం అందుబాటులో లేదు. తెలుగు పేరు నేరుగా టైప్ చేయండి.'),
+        });
+      }
       setTranslating(false);
+    },
+    [language]
+  );
+
+  // Automatic debounced Telugu translation whenever English Product Name changes
+  useEffect(() => {
+    const cleanName = form.name.trim();
+    if (!cleanName) {
+      translateReqIdRef.current += 1;
+      lastTranslatedNameRef.current = '';
+      if (!nameTeManuallyEditedRef.current) {
+        setForm((prev) => (prev.nameTe ? { ...prev, nameTe: '' } : prev));
+      }
+      setTranslateHint(null);
+      setTranslating(false);
+      return;
     }
+    if (nameTeManuallyEditedRef.current) return;
+    if (cleanName === lastTranslatedNameRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      void runTeluguTranslation(cleanName, false);
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [form.name, runTeluguTranslation]);
+
+  const handleTranslateTe = async () => {
+    nameTeManuallyEditedRef.current = false;
+    await runTeluguTranslation(form.name, true);
   };
 
   const handleGenerateImage = async () => {
@@ -1071,10 +1154,12 @@ const ProductEditorModal: React.FC<{
           : parsedVariants[0]?.price ?? 0;
 
       const finalImageUrl = capturedPreview || form.imageUrl;
+      const resolvedNameTe = form.nameTe.trim() || translateProductNameToTelugu(form.name.trim());
 
       stopCameraStream();
       await onSave({
         ...form,
+        nameTe: resolvedNameTe,
         imageUrl: finalImageUrl,
         variantsSummary: serializedVariants,
         sellingPrice: effectiveSellingPrice,
@@ -1510,7 +1595,16 @@ const ProductEditorModal: React.FC<{
                 <input
                   required
                   value={form.name}
-                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setForm((prev) => ({ ...prev, name: nextName }));
+                  }}
+                  onBlur={() => {
+                    const cleanName = form.name.trim();
+                    if (cleanName && !nameTeManuallyEditedRef.current && !form.nameTe.trim()) {
+                      void runTeluguTranslation(cleanName, false);
+                    }
+                  }}
                   className="w-full px-3 py-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950"
                 />
               </div>
@@ -1522,8 +1616,8 @@ const ProductEditorModal: React.FC<{
                   <button
                     type="button"
                     onClick={handleTranslateTe}
-                    disabled={translating}
-                    className="inline-flex items-center gap-1 text-[11px] text-[#9A4307] hover:underline"
+                    disabled={translating || !form.name.trim()}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#9A4307] hover:underline disabled:opacity-50"
                   >
                     <Languages className="w-3 h-3" />{' '}
                     {translating
@@ -1533,9 +1627,28 @@ const ProductEditorModal: React.FC<{
                 </div>
                 <input
                   value={form.nameTe}
-                  onChange={(e) => setForm({ ...form, nameTe: e.target.value })}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    nameTeManuallyEditedRef.current = nextVal.trim().length > 0;
+                    setTranslateHint(null);
+                    setForm((prev) => ({ ...prev, nameTe: nextVal }));
+                  }}
+                  placeholder={tr(language, 'Auto-fills in Telugu when you type name', 'పేరు టైప్ చేయగానే తెలుగులో వస్తుంది')}
                   className="w-full px-3 py-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950"
                 />
+                {translateHint && (
+                  <p
+                    className={`mt-1 text-[11px] ${
+                      translateHint.type === 'ai'
+                        ? 'text-[#15803D] dark:text-emerald-400'
+                        : translateHint.type === 'offline'
+                        ? 'text-[#9A4307] dark:text-amber-400'
+                        : 'text-[#C23B2B] dark:text-rose-400'
+                    }`}
+                  >
+                    {translateHint.text}
+                  </p>
+                )}
               </div>
 
               <div>

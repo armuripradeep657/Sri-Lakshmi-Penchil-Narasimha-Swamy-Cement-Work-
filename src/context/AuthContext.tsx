@@ -79,7 +79,7 @@ import {
   resetFailedPasswordLogin,
   trackFailedPasswordLogin,
 } from '../lib/securityGuard';
-import { BOOT_ADMIN_EMAIL, DEFAULT_BUSINESS_ID, ensureBusinessSeeded } from '../lib/seedData';
+import { DEFAULT_BUSINESS_ID, ensureBusinessSeeded, isBootAdminEmail } from '../lib/seedData';
 import { DeviceSession, Language, ThemeMode, UserAccount, UserRole } from '../types/billing';
 
 interface AuthContextValue {
@@ -485,8 +485,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let deviceUnsub: (() => void) | null = null;
     let userUnsub: (() => void) | null = null;
     let onlineHandler: (() => void) | null = null;
+    let authSettled = false;
+
+    // Fast offline cold-start: never let slow/offline Firebase Auth initialization block the MPIN keypad or cached session
+    const offlineReadyTimer = window.setTimeout(() => {
+      if (authSettled) return;
+      const offlineUid = getOfflineUnlockedUid();
+      const cachedOffline = offlineUid ? getCachedUserAccount(offlineUid) : null;
+      const offlineNeedsMpin = Boolean(
+        cachedOffline?.mpinEnabled &&
+          cachedOffline?.mpinHash &&
+          cachedOffline?.mpinSalt &&
+          getSessionUnlockedUid() !== offlineUid
+      );
+      if (
+        cachedOffline &&
+        cachedOffline.status === 'active' &&
+        getMpinLockUid() !== offlineUid &&
+        !offlineNeedsMpin
+      ) {
+        setUserAccount(cachedOffline);
+        setOfflineUnlockedUidState(offlineUid);
+        setMpinLocked(false);
+      }
+      setAuthReady(true);
+    }, 250);
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      authSettled = true;
+      window.clearTimeout(offlineReadyTimer);
       // Avoid tearing down live listeners when Firebase refreshes the ID token for the same UID
       if (user && activeAuthUidRef.current === user.uid && userUnsub) {
         setFirebaseUser(user);
@@ -557,7 +584,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const emailLower = user.email.toLowerCase();
-      const isBoot = Boolean(user.emailVerified && emailLower === BOOT_ADMIN_EMAIL);
+      const isBoot = Boolean(user.emailVerified && isBootAdminEmail(emailLower));
       const userRef = doc(db, 'users', user.uid);
 
       const syncDeviceInBackground = async (accountData: UserAccount, force = false) => {
@@ -595,8 +622,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
             if (!shouldThrottle) {
               await updateDoc(deviceRef, {
-                deviceName,
-                browser,
+                userId: user.uid,
+                userEmail: emailLower.slice(0, 160),
+                userName: (accountData.displayName || emailLower).slice(0, 120),
+                deviceName: deviceName.slice(0, 160),
+                browser: browser.slice(0, 120),
                 lastActiveAt: serverTimestamp(),
               });
               localStorage.setItem(DEVICE_PING_TS_KEY, String(Date.now()));
@@ -873,6 +903,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     return () => {
+      window.clearTimeout(offlineReadyTimer);
       unsubscribe();
       if (deviceUnsub) deviceUnsub();
       if (userUnsub) userUnsub();
@@ -1170,8 +1201,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const actorIsAdmin =
         userAccount.role === 'admin' ||
-        firebaseUser.email?.toLowerCase() === BOOT_ADMIN_EMAIL ||
-        userAccount.email?.toLowerCase() === BOOT_ADMIN_EMAIL;
+        isBootAdminEmail(firebaseUser.email) ||
+        isBootAdminEmail(userAccount.email);
       const existingUsername = normalizeUsername(userAccount.username || '');
 
       if (!actorIsAdmin) {
@@ -1438,7 +1469,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const attemptResult = recordMpinAttempt(uid, true);
       setSavedMpinProfiles(attemptResult.profiles);
 
-      // Fast local/offline unlock when Firebase session matches OR cached user exists offline
+      // Instant local/offline unlock when Firebase session matches OR verified cached user exists
       if (firebaseUser?.uid === uid && userAccount?.status === 'active') {
         setMpinLockUid(null);
         setSessionUnlockedUid(uid);
@@ -1447,13 +1478,58 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const cached = getCachedUserAccount(uid);
-      if (cached && cached.status === 'active' && !navigator.onLine) {
+      if (cached && cached.status === 'active') {
+        // Prevent UID mismatch where auth.currentUser is a different account (e.g. staff) than the MPIN profile (e.g. admin)
+        if (firebaseUser && firebaseUser.uid !== uid) {
+          if (navigator.onLine) {
+            throw new Error(
+              pickMsg(
+                'You are currently signed in to another account. Please sign out and sign in with Password or Google for this account.',
+                'మీరు ప్రస్తుతం వేరే ఖాతాలో సైన్ ఇన్ అయి ఉన్నారు. ఈ ఖాతా కోసం దయచేసి సైన్ అవుట్ చేసి పాస్‌వర్డ్ లేదా గూగుల్‌తో లాగిన్ అవ్వండి.'
+              )
+            );
+          }
+          await signOut(auth).catch(() => {});
+        }
+        // Unlock immediately with zero network wait (products & billing open instantly; Firebase syncs in background)
         setMpinLockUid(null);
         setSessionUnlockedUid(uid);
         setMpinLocked(false);
         setOfflineUnlockedUid(uid);
         setOfflineUnlockedUidState(uid);
         setUserAccount(cached);
+        setAuthReady(true);
+        return;
+      }
+
+      // Offline fallback even if detailed account cache was cleared, using verified local MPIN profile
+      if (!navigator.onLine && target) {
+        const offlineProfileAccount: UserAccount = {
+          uid: target.uid,
+          email: target.email,
+          displayName: target.displayName,
+          role: target.role,
+          status: 'active',
+          businessId: DEFAULT_BUSINESS_ID,
+          ownerUid: target.role === 'admin' ? target.uid : '',
+          authorizedUids: [target.uid],
+          canEditBills: target.role === 'admin',
+          canCancelBills: target.role === 'admin',
+          canViewReports: target.role === 'admin',
+          canManageProducts: target.role === 'admin',
+          phoneNumber: target.phoneNumber,
+          photoDataUrl: target.photoDataUrl,
+          mpinHash: target.mpinHash,
+          mpinSalt: target.mpinSalt,
+          mpinEnabled: true,
+        };
+        setCachedUserAccount(uid, offlineProfileAccount);
+        setMpinLockUid(null);
+        setSessionUnlockedUid(uid);
+        setMpinLocked(false);
+        setOfflineUnlockedUid(uid);
+        setOfflineUnlockedUidState(uid);
+        setUserAccount(offlineProfileAccount);
         setAuthReady(true);
         return;
       }
@@ -1523,8 +1599,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const actorIsAdmin =
         userAccount.role === 'admin' ||
-        firebaseUser?.email?.toLowerCase() === BOOT_ADMIN_EMAIL ||
-        userAccount.email?.toLowerCase() === BOOT_ADMIN_EMAIL;
+        isBootAdminEmail(firebaseUser?.email) ||
+        isBootAdminEmail(userAccount.email);
       if (!actorIsAdmin) {
         throw new Error(
           pickMsg(
@@ -1568,8 +1644,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const actorIsAdmin =
         userAccount.role === 'admin' ||
-        firebaseUser?.email?.toLowerCase() === BOOT_ADMIN_EMAIL ||
-        userAccount.email?.toLowerCase() === BOOT_ADMIN_EMAIL;
+        isBootAdminEmail(firebaseUser?.email) ||
+        isBootAdminEmail(userAccount.email);
       if (!actorIsAdmin) {
         throw new Error(
           pickMsg(
@@ -1595,7 +1671,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const existingEmails: string[] = bizSnap.exists()
         ? (bizSnap.data().authorizedEmails as string[]) || []
         : [];
-      const nextEmails = [...new Set([...existingEmails, cleanEmail])];
+      const nextEmails = [...new Set([...existingEmails, cleanEmail])].slice(0, 25);
 
       await updateDoc(bizRef, {
         authorizedEmails: nextEmails,
@@ -1712,8 +1788,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const role = userAccount?.role || null;
   const isAdmin =
     role === 'admin' ||
-    firebaseUser?.email?.toLowerCase() === BOOT_ADMIN_EMAIL ||
-    userAccount?.email?.toLowerCase() === BOOT_ADMIN_EMAIL;
+    isBootAdminEmail(firebaseUser?.email) ||
+    isBootAdminEmail(userAccount?.email);
 
   return (
     <AuthContext.Provider
@@ -1761,7 +1837,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 };
 
 function isBootOrAdminEmail(account: UserAccount): boolean {
-  return account.role === 'admin' || account.email.toLowerCase() === BOOT_ADMIN_EMAIL;
+  return account.role === 'admin' || isBootAdminEmail(account.email);
 }
 
 export function useAuth() {

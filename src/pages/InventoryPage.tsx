@@ -261,9 +261,6 @@ export const InventoryPage: React.FC = () => {
                       <div className="font-semibold text-[#0A2240] dark:text-white">
                         {translateProductName(p, language)}
                       </div>
-                      {language !== 'te' && p.nameTe && (
-                        <div className="text-[11px] text-[#6D665E]">{p.nameTe}</div>
-                      )}
                     </td>
                     <td className="py-3 px-4 text-[#6D665E] dark:text-slate-300">
                       {translateCategory(p.category, categories, language)}

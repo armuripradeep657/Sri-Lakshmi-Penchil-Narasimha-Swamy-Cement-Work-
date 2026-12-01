@@ -583,13 +583,13 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                   isAdmin
                     ? tr(
                         language,
-                        'Search product by name, Telugu name, code...',
-                        'ఉత్పత్తి పేరు, తెలుగు పేరు లేదా కోడ్‌తో వెతకండి...'
+                        'Search product by name or code...',
+                        'ఉత్పత్తి పేరు లేదా కోడ్‌తో వెతకండి...'
                       )
                     : tr(
                         language,
-                        'Search product by name, Telugu name...',
-                        'ఉత్పత్తి పేరు లేదా తెలుగు పేరుతో వెతకండి...'
+                        'Search product by name...',
+                        'ఉత్పత్తి పేరుతో వెతకండి...'
                       )
                 }
                 className="w-full min-h-[44px] pl-10 pr-9 py-2.5 text-sm rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-[#F8F7F4] dark:bg-slate-950 text-[#0B1F3A] dark:text-slate-100 placeholder:text-[#64748B] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0F4C5C]"
@@ -689,12 +689,6 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                 const thumbSrc = resolveProductImage(product);
                 const isCardPressed = pressedChip?.productId === product.id;
                 const displayName = translateProductName(product, language);
-                const secondaryName =
-                  language === 'en'
-                    ? product.nameTe || ''
-                    : product.nameTe && product.nameTe !== product.name
-                    ? product.name
-                    : '';
                 const displayUnit = translateUnit(product.unit, language);
                 const isLowStock = product.stock <= (product.lowStockThreshold ?? 10);
                 const inCartTotalQty = cart
@@ -815,11 +809,6 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                         <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white leading-snug truncate">
                           {displayName}
                         </h3>
-                        {secondaryName && (
-                          <div className="text-xs text-[#64748B] dark:text-slate-400 font-medium mt-0.5 truncate">
-                            {secondaryName}
-                          </div>
-                        )}
                       </div>
 
                       <div className="flex items-baseline justify-between gap-1.5 pt-0.5">
@@ -888,7 +877,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                     </div>
                   </div>
                   <span className="min-h-[44px] px-5 rounded-2xl bg-gradient-to-r from-[#2DD4BF] via-[#22D3EE] to-[#60A5FA] text-[#07162B] font-extrabold text-sm inline-flex items-center gap-1.5 shadow-lg shadow-[#22D3EE]/30 whitespace-nowrap shrink-0">
-                    <span>{tr(language, 'View Bill', 'బిల్ చూడండి')}</span>
+                    <span>{tr(language, 'View Cart', 'కార్ట్ చూడండి')}</span>
                     <ArrowRight className="w-4 h-4 stroke-[2.5]" />
                   </span>
                 </div>
@@ -1522,7 +1511,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                 </div>
               </div>
               <span className="min-h-[44px] px-4 rounded-2xl bg-gradient-to-r from-[#2DD4BF] via-[#22D3EE] to-[#60A5FA] text-[#07162B] font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5 shadow-lg shadow-[#22D3EE]/30 whitespace-nowrap shrink-0">
-                <span>{tr(language, 'View Bill', 'బిల్ చూడండి')}</span>
+                <span>{tr(language, 'View Cart', 'కార్ట్ చూడండి')}</span>
                 <ArrowRight className="w-4 h-4 stroke-[2.5]" />
               </span>
             </button>
@@ -1722,7 +1711,6 @@ const ProductVariantSelectModal: React.FC<{
               </h3>
               <p className="mt-1 text-sm font-medium text-[#526071] dark:text-slate-400 truncate">
                 {displayName}
-                {language === 'en' && product.nameTe ? ` · ${product.nameTe}` : ''}
               </p>
             </div>
             <button
