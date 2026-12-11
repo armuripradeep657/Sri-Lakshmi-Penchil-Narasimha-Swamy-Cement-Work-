@@ -3,11 +3,12 @@ import { db, handleFirestoreError, isTransientFirestoreNetworkError, OperationTy
 import { ProductVariant } from '../types/billing';
 
 export const DEFAULT_BUSINESS_ID = 'slp_main';
-export const LEGACY_DEFAULT_BUSINESS_LOGO = '/assets/aistudio/Screenshot_2026-11-19-20-18-11-98_0982bb9e9580655b32fc37322556fc15_366049ad.jpg';
-export const DEFAULT_BUSINESS_LOGO = '/app-logo-hd.png?v=5';
-export const DEFAULT_WATERMARK_LOGO = '/app-logo-watermark.png?v=5';
-export const DEFAULT_BUSINESS_LOGO_TE = '/app-logo-hd-te.svg?v=2';
-export const DEFAULT_WATERMARK_LOGO_TE = '/app-logo-watermark-te.svg?v=2';
+export const FIRST_BUSINESS_LOGO = '/assets/aistudio/Screenshot_2026-11-19-20-18-11-98_0982bb9e9580655b32fc37322556fc15_366049ad.jpg';
+export const LEGACY_DEFAULT_BUSINESS_LOGO = FIRST_BUSINESS_LOGO;
+export const DEFAULT_BUSINESS_LOGO = FIRST_BUSINESS_LOGO;
+export const DEFAULT_WATERMARK_LOGO = FIRST_BUSINESS_LOGO;
+export const DEFAULT_BUSINESS_LOGO_TE = FIRST_BUSINESS_LOGO;
+export const DEFAULT_WATERMARK_LOGO_TE = FIRST_BUSINESS_LOGO;
 export const DEFAULT_BRAND_VIDEO_URL = '/assets/aistudio/gemini_generated_video_3d755bb5_5caedd59.mp4';
 export const BOOT_ADMIN_EMAILS = [
   'armuripradeepkumar@gmail.com',
@@ -24,22 +25,22 @@ const DEFAULT_LOGO_PATTERN = /^\/app-logo-(?:hd|watermark)(?:-te)?\.(?:png|svg)(
 
 export function resolveBusinessLogoUrl(
   logoUrl?: string | null,
-  language: 'en' | 'te' = 'en'
+  _language: 'en' | 'te' = 'en'
 ): string {
   const trimmed = (logoUrl || '').trim();
   if (!trimmed || trimmed === LEGACY_DEFAULT_BUSINESS_LOGO || DEFAULT_LOGO_PATTERN.test(trimmed)) {
-    return language === 'te' ? DEFAULT_BUSINESS_LOGO_TE : DEFAULT_BUSINESS_LOGO;
+    return FIRST_BUSINESS_LOGO;
   }
   return trimmed;
 }
 
 export function resolveWatermarkLogoUrl(
   logoUrl?: string | null,
-  language: 'en' | 'te' = 'en'
+  _language: 'en' | 'te' = 'en'
 ): string {
   const trimmed = (logoUrl || '').trim();
   if (!trimmed || trimmed === LEGACY_DEFAULT_BUSINESS_LOGO || DEFAULT_LOGO_PATTERN.test(trimmed)) {
-    return language === 'te' ? DEFAULT_WATERMARK_LOGO_TE : DEFAULT_WATERMARK_LOGO;
+    return FIRST_BUSINESS_LOGO;
   }
   return trimmed;
 }

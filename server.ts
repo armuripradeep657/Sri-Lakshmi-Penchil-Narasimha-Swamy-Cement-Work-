@@ -94,12 +94,33 @@ const PORT = Number(process.env.PORT) || 3000;
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-// Global security headers (iframe-compatible; never expose server/API internals)
+// Enforce HTTPS on non-local proxied hosts so all web & customer bill links run over TLS
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const rawProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+  const hostname = host.split(':')[0].toLowerCase();
+  const isLocalHost =
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname.startsWith('10.') ||
+    hostname.startsWith('192.168.') ||
+    hostname.endsWith('.local');
+
+  if (rawProto === 'http' && !isLocalHost && req.method === 'GET') {
+    return res.redirect(301, `https://${host}${req.originalUrl || '/'}`);
+  }
+  return next();
+});
+
+// Global security headers (iframe-compatible; enforces HTTPS and protects personal details)
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()');
-  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=(), usb=()');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+  res.setHeader('Content-Security-Policy', 'upgrade-insecure-requests');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
   if (req.path.startsWith('/api')) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -107,7 +128,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   } else if (req.path === '/manifest.webmanifest') {
     res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, must-revalidate');
-  } else if (req.path === '/sw.js' || req.path === '/dev-sw.js') {
+  } else if (req.path === '/sw.js' || req.path === '/dev-sw.js' || req.path === '/sw-notifications.js') {
     res.setHeader('Service-Worker-Allowed', '/');
     res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   }

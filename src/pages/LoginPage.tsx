@@ -23,10 +23,15 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { maskEmail } from '../lib/e2eCrypto';
-import { SecurityWarningEvent, subscribeSecurityWarnings } from '../lib/securityGuard';
+import {
+  consumeSecurityPurgeNotice,
+  SecurityWarningEvent,
+  subscribeSecurityWarnings,
+} from '../lib/securityGuard';
 import { resolveBusinessLogoUrl } from '../lib/seedData';
-import { BrandVideoEmblem } from '../components/BrandVideoEmblem';
+import { AnimatedLogoBackdrop, AnimatedLogoEmblem } from '../components/AnimatedLogoBackdrop';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { LegalFooterLinks } from '../components/LegalModals';
 import { tr, translateBusinessName, translatePersonName } from '../lib/i18n';
 
 const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
@@ -88,8 +93,13 @@ export const LoginPage: React.FC = () => {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [securityWarning, setSecurityWarning] = useState<SecurityWarningEvent | null>(null);
+  const [purgeBannerVisible, setPurgeBannerVisible] = useState(false);
 
   useEffect(() => {
+    const notice = consumeSecurityPurgeNotice();
+    if (notice) {
+      setPurgeBannerVisible(true);
+    }
     const goOnline = () => setIsOnline(true);
     const goOffline = () => setIsOnline(false);
     window.addEventListener('online', goOnline);
@@ -353,15 +363,11 @@ export const LoginPage: React.FC = () => {
       {/* Sunburst Rays, Subtle Animated Background Video & Floating Golden Dots */}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
         <div className="absolute inset-0 slp-sunburst-rays" />
-        <div className="absolute inset-0 flex items-center justify-center">
-          <div className="w-[340px] h-[340px] sm:w-[460px] sm:h-[460px] rounded-full overflow-hidden opacity-[0.09] dark:opacity-[0.15] dark:mix-blend-screen [mask-image:radial-gradient(circle,black_46%,transparent_74%)] [-webkit-mask-image:radial-gradient(circle,black_46%,transparent_74%)]">
-            <BrandVideoEmblem
-              fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
-              decorative
-              className="w-full h-full object-cover scale-105"
-            />
-          </div>
-        </div>
+        <AnimatedLogoBackdrop
+          src={resolveBusinessLogoUrl(undefined, language)}
+          intensity="login"
+          className="absolute inset-0"
+        />
         <div className="absolute top-[22%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[300px] h-[300px] sm:w-[380px] sm:h-[380px] rounded-full bg-[radial-gradient(circle,rgba(244,205,112,0.36)_0%,rgba(232,188,88,0.1)_55%,transparent_76%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.22)_0%,rgba(217,154,46,0.06)_55%,transparent_76%)]" />
         {AMBIENT_ORBS.map((orb, idx) => (
           <motion.span
@@ -418,25 +424,12 @@ export const LoginPage: React.FC = () => {
 
         {/* Center Content Area */}
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center w-full">
-          {/* Top Animated Circular Brand Video Emblem with Concentric Golden Ring */}
-          <div className="relative w-[114px] h-[114px] sm:w-[128px] sm:h-[128px] flex items-center justify-center shrink-0">
-            <div
-              aria-hidden="true"
-              className="absolute inset-0 rounded-full border border-[#CFA24B]/50 dark:border-[#F5C15C]/35"
-            />
-            <div
-              aria-hidden="true"
-              className="absolute inset-1.5 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.9)_0%,rgba(235,192,98,0.42)_65%,transparent_84%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.32)_0%,rgba(217,154,46,0.1)_65%,transparent_85%)] blur-sm"
-            />
-            <div className="relative w-[98px] h-[98px] sm:w-[110px] sm:h-[110px] rounded-full bg-[#0B0907] border-2 border-[#DFB65D] shadow-[0_8px_28px_rgba(176,129,42,0.38)] overflow-hidden">
-              <BrandVideoEmblem
-                fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
-                alt={brandName}
-                className="w-full h-full object-cover scale-[1.03]"
-                imageClassName="w-full h-full object-contain bg-white p-1.5"
-              />
-            </div>
-          </div>
+          {/* Top Animated Circular First-Logo Emblem with Counter-Rotating Golden Rings */}
+          <AnimatedLogoEmblem
+            src={resolveBusinessLogoUrl(undefined, language)}
+            alt={brandName}
+            sizeClass="w-[114px] h-[114px] sm:w-[128px] sm:h-[128px]"
+          />
 
           {/* Tracked Gold-Brown Company Title */}
           <p className="mt-2.5 text-center font-display font-bold text-[10px] sm:text-[11px] tracking-[0.16em] uppercase text-[#9A742E] dark:text-[#E5B85C] max-w-[320px] leading-snug line-clamp-2 shrink-0">
@@ -450,6 +443,29 @@ export const LoginPage: React.FC = () => {
               <span className="line-clamp-2 font-medium">
                 {language === 'te' ? securityWarning.messageTe : securityWarning.message}
               </span>
+            </div>
+          )}
+
+          {purgeBannerVisible && !securityWarning && (
+            <div className="mt-2 w-full rounded-2xl bg-[#E7F6EC] dark:bg-emerald-950/50 border border-[#15803D]/50 px-3 py-1.5 text-[11px] text-[#14532D] dark:text-emerald-200 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 shrink-0 text-[#15803D] dark:text-emerald-400" />
+                <span className="line-clamp-2 font-medium">
+                  {tr(
+                    language,
+                    'Security Shield cleared all local personal info from this browser. Sign in safely over HTTPS.',
+                    'భద్రతా కవచం ఈ బ్రౌజర్‌లోని వ్యక్తిగత సమాచారం మొత్తాన్ని తొలగించింది. HTTPS ద్వారా సురక్షితంగా లాగిన్ అవ్వండి.'
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPurgeBannerVisible(false)}
+                className="p-1 rounded-lg hover:bg-black/5 shrink-0"
+                aria-label={tr(language, 'Dismiss', 'మూసివేయి')}
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
@@ -852,8 +868,12 @@ export const LoginPage: React.FC = () => {
               )}
             </>
           ) : (
-            <div className="h-4" />
+            <div className="h-1" />
           )}
+          <LegalFooterLinks
+            language={language}
+            className="text-[11px] text-[#7A6242] dark:text-[#C8B496] pt-1"
+          />
         </footer>
       </motion.main>
 

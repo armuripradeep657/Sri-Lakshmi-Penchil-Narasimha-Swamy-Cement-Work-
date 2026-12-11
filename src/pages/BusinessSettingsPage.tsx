@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BellRing,
   Building2,
   Clock,
   Download,
   Globe,
+  Lock,
   MessageCircle,
   Package,
   Printer,
@@ -11,6 +13,7 @@ import {
   RotateCcw,
   Save,
   ScanLine,
+  ShieldAlert,
   ShieldCheck,
   Trash2,
   Upload,
@@ -20,11 +23,19 @@ import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
 import { resolveBusinessLogoUrl } from '../lib/seedData';
+import {
+  getMobileNotificationStatus,
+  requestMobileNotificationPermission,
+  sendTestMobileNotification,
+} from '../lib/mobileNotifications';
+import { emergencyPurgePersonalData, isSecureHttpsContext } from '../lib/securityGuard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductItemCounter } from '../components/ProductItemCounter';
+import { AppPermissionsPanel, LegalDocType, LegalModal } from '../components/LegalModals';
 import {
   formatAppDate,
   tr,
+  translateBusinessName,
   translateCategory,
   translateCustomerName,
   translateItemsSummary,
@@ -57,6 +68,7 @@ export const BusinessSettingsPage: React.FC = () => {
     permanentlyDeleteProduct,
   } = useBillingData();
   const { activeUid, isAdmin, language, toggleLanguage } = useAuth();
+  const [activeLegalDoc, setActiveLegalDoc] = useState<LegalDocType | null>(null);
 
   // Business Profile State
   const [name, setName] = useState(business?.name || '');
@@ -97,6 +109,11 @@ export const BusinessSettingsPage: React.FC = () => {
   const [recoveryBusyId, setRecoveryBusyId] = useState<string | null>(null);
   const [confirmPermanentId, setConfirmPermanentId] = useState<string | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [confirmPanicWipe, setConfirmPanicWipe] = useState(false);
+  const [wipingLocalData, setWipingLocalData] = useState(false);
+  const [mobileAlertStatus, setMobileAlertStatus] = useState(() => getMobileNotificationStatus());
+  const [mobileAlertMsg, setMobileAlertMsg] = useState<string | null>(null);
+  const httpsActive = isSecureHttpsContext();
 
   const pendingStockRequests = useMemo(
     () =>
@@ -463,6 +480,150 @@ export const BusinessSettingsPage: React.FC = () => {
 
       {/* Mobile App Installation (Android & iOS) */}
       <PWAInstallButton variant="card" />
+
+      {/* HTTPS Security Shield, Auto Personal-Data Wipe & Direct Mobile Alerts */}
+      <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#E7F6EC] dark:bg-emerald-950/50 border border-[#C5E8D1] dark:border-emerald-900/60 text-[#15803D] dark:text-emerald-400 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-[#0A2240] dark:text-white flex flex-wrap items-center gap-2">
+                <span>{tr(language, 'Full Security Shield & Personal Data Protection', 'పూర్తి భద్రతా కవచం & వ్యక్తిగత డేటా రక్షణ')}</span>
+              </h3>
+              <p className="text-xs text-[#6D665E] dark:text-slate-400 mt-0.5 leading-relaxed">
+                {tr(
+                  language,
+                  'HTTPS encrypted transport is enforced. If hacking, link tampering, script injection, or vault tampering is detected, all local personal details are automatically deleted while keeping your cloud records safe.',
+                  'HTTPS ఎన్‌క్రిప్టెడ్ భద్రత యాక్టివ్‌లో ఉంది. హ్యాకింగ్, లింక్ మార్పు లేదా అనధికార దాడి గుర్తించిన వెంటనే ఈ పరికరంలోని వ్యక్తిగత సమాచారం మొత్తం ఆటోమేటిక్‌గా తొలగించబడుతుంది.'
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid sm:grid-cols-3 gap-2.5 text-xs">
+          <div className="rounded-xl bg-[#FAF8F5] dark:bg-slate-950 border border-[#E5DDD3] dark:border-slate-800 p-3">
+            <div className="font-bold text-[#0A2240] dark:text-white flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-[#15803D]" />
+              {tr(language, 'HTTPS Encryption', 'HTTPS ఎన్‌క్రిప్షన్')}
+            </div>
+            <div className="text-[11px] text-[#15803D] dark:text-emerald-400 font-semibold mt-1">
+              {httpsActive
+                ? tr(language, 'Active · TLS Protected', 'యాక్టివ్ · TLS సురక్షితం')
+                : tr(language, 'Auto-Upgrades on Public Web', 'పబ్లిక్ వెబ్‌లో ఆటో-అప్‌గ్రేడ్')}
+            </div>
+          </div>
+          <div className="rounded-xl bg-[#FAF8F5] dark:bg-slate-950 border border-[#E5DDD3] dark:border-slate-800 p-3">
+            <div className="font-bold text-[#0A2240] dark:text-white flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5 text-[#9A4307]" />
+              {tr(language, 'Anti-Hack Auto Wipe', 'యాంటీ-హ్యాక్ ఆటో వైప్')}
+            </div>
+            <div className="text-[11px] text-[#15803D] dark:text-emerald-400 font-semibold mt-1">
+              {tr(language, 'Armed · Link & Vault Guard', 'సిద్ధంగా ఉంది · లింక్ & వాల్ట్ రక్షణ')}
+            </div>
+          </div>
+          <div className="rounded-xl bg-[#FAF8F5] dark:bg-slate-950 border border-[#E5DDD3] dark:border-slate-800 p-3">
+            <div className="font-bold text-[#0A2240] dark:text-white flex items-center gap-1.5">
+              <BellRing className="w-3.5 h-3.5 text-[#0A2240] dark:text-amber-400" />
+              {tr(language, 'Direct Mobile Alerts', 'డైరెక్ట్ మొబైల్ అలర్ట్‌లు')}
+            </div>
+            <div className="text-[11px] font-semibold mt-1 text-[#6D665E] dark:text-slate-300">
+              {mobileAlertStatus === 'granted'
+                ? tr(language, 'Enabled on This Phone', 'ఈ ఫోన్‌లో ఆన్ అయింది')
+                : mobileAlertStatus === 'denied'
+                ? tr(language, 'Blocked in Browser Settings', 'బ్రౌజర్ సెట్టింగ్స్‌లో బ్లాక్')
+                : tr(language, 'Tap below to enable', 'ఆన్ చేయడానికి క్రింద నొక్కండి')}
+            </div>
+          </div>
+        </div>
+
+        {mobileAlertMsg && (
+          <div className="rounded-xl bg-[#E7F6EC] dark:bg-emerald-950/40 border border-[#C5E8D1] dark:border-emerald-900/60 px-3 py-2 text-xs text-[#15803D] dark:text-emerald-300 font-medium">
+            {mobileAlertMsg}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {mobileAlertStatus === 'granted' ? (
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await sendTestMobileNotification(language);
+                  setMobileAlertMsg(
+                    ok
+                      ? tr(language, 'Test alert sent to your mobile notification tray.', 'టెస్ట్ అలర్ట్ మీ మొబైల్ నోటిఫికేషన్ బార్‌కు పంపబడింది.')
+                      : tr(language, 'Please check device notification settings.', 'దయచేసి ఫోన్ నోటిఫికేషన్ సెట్టింగ్స్ తనిఖీ చేయండి.')
+                  );
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs font-semibold transition"
+              >
+                <BellRing className="w-3.5 h-3.5 text-amber-300" />
+                {tr(language, 'Test Mobile Notification', 'మొబైల్ నోటిఫికేషన్ పరీక్షించు')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={async () => {
+                  const next = await requestMobileNotificationPermission(language);
+                  setMobileAlertStatus(next);
+                  setMobileAlertMsg(
+                    next === 'granted'
+                      ? tr(language, 'Direct mobile notifications enabled!', 'డైరెక్ట్ మొబైల్ నోటిఫికేషన్లు ఆన్ అయ్యాయి!')
+                      : tr(language, 'Allow Notifications in your browser site settings.', 'మీ బ్రౌజర్ సైట్ సెట్టింగ్స్‌లో నోటిఫికేషన్లను అనుమతించండి.')
+                  );
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs font-semibold transition"
+              >
+                <BellRing className="w-3.5 h-3.5 text-amber-300" />
+                {tr(language, 'Enable Direct Mobile Notifications', 'డైరెక్ట్ మొబైల్ నోటిఫికేషన్లు ఆన్ చేయి')}
+              </button>
+            )}
+          </div>
+
+          {!confirmPanicWipe ? (
+            <button
+              type="button"
+              onClick={() => setConfirmPanicWipe(true)}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#F5C6C0] dark:border-rose-900/60 bg-[#FCE8E6]/60 dark:bg-rose-950/30 text-[#C23B2B] dark:text-rose-300 hover:bg-[#FCE8E6] text-xs font-semibold transition"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {tr(language, 'Clear Local Personal Info', 'స్థానిక వ్యక్తిగత డేటా క్లియర్ చేయి')}
+            </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={wipingLocalData}
+                onClick={async () => {
+                  setWipingLocalData(true);
+                  try {
+                    await emergencyPurgePersonalData('manual_panic');
+                    window.location.replace('/');
+                  } finally {
+                    setWipingLocalData(false);
+                  }
+                }}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#C23B2B] hover:bg-[#9B1C1C] text-white text-xs font-bold transition disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {wipingLocalData
+                  ? tr(language, 'Clearing...', 'క్లియర్ చేస్తోంది...')
+                  : tr(language, 'Confirm Wipe & Sign Out', 'తొలగించి సైన్ అవుట్ నిర్ధారించు')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmPanicWipe(false)}
+                className="min-h-[40px] px-3 py-2 rounded-xl border border-[#E5DDD3] dark:border-slate-700 text-xs font-semibold text-[#6D665E]"
+              >
+                {tr(language, 'Cancel', 'రద్దు')}
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Language Preference */}
       <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-5 flex flex-wrap items-center justify-between gap-4">
@@ -1196,6 +1357,71 @@ export const BusinessSettingsPage: React.FC = () => {
         )}
       </div>
       )}
+
+      {/* About App, Terms & Conditions, Privacy & Device Permissions (Visible to Owner & Staff) */}
+      <div className="bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-12 h-12 rounded-2xl bg-white p-1 border-2 border-[#DFB65D] shadow-sm shrink-0 overflow-hidden">
+              <img
+                src={resolveBusinessLogoUrl(business?.logoUrl, language)}
+                alt={translateBusinessName(business?.name, language)}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain"
+              />
+            </div>
+            <div className="min-w-0">
+              <h2 className="font-display font-bold text-sm sm:text-base text-[#0A2240] dark:text-white truncate">
+                {tr(language, 'About App, Terms & Permissions', 'యాప్ గురించి, నిబంధనలు & అనుమతులు')}
+              </h2>
+              <p className="text-xs text-[#6D665E] dark:text-slate-400">
+                {tr(
+                  language,
+                  'v2.5 · Works on Android, iOS & Web (Online + Offline)',
+                  'v2.5 · Android, iOS & వెబ్‌లో ఆన్‌లైన్ + ఆఫ్‌లైన్‌లో పనిచేస్తుంది'
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveLegalDoc('about')}
+              className="px-3 py-1.5 rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 hover:bg-[#F3ECE0] dark:hover:bg-slate-700 text-xs font-bold text-[#0A2240] dark:text-slate-100 transition"
+            >
+              {tr(language, 'About App', 'యాప్ గురించి')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveLegalDoc('terms')}
+              className="px-3 py-1.5 rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 hover:bg-[#F3ECE0] dark:hover:bg-slate-700 text-xs font-bold text-[#0A2240] dark:text-slate-100 transition"
+            >
+              {tr(language, 'Terms & Conditions', 'నిబంధనలు & షరతులు')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveLegalDoc('privacy')}
+              className="px-3 py-1.5 rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 hover:bg-[#F3ECE0] dark:hover:bg-slate-700 text-xs font-bold text-[#0A2240] dark:text-slate-100 transition"
+            >
+              {tr(language, 'Privacy Policy', 'గోప్యతా విధానం')}
+            </button>
+          </div>
+        </div>
+
+        <AppPermissionsPanel
+          language={language}
+          onOpenTerms={() => setActiveLegalDoc('terms')}
+        />
+      </div>
+
+      <LegalModal
+        docType={activeLegalDoc}
+        language={language}
+        businessName={business?.name}
+        onClose={() => setActiveLegalDoc(null)}
+        onSwitchDoc={(doc) => setActiveLegalDoc(doc)}
+      />
     </div>
   );
 };

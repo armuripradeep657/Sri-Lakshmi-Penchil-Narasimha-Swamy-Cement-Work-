@@ -24,6 +24,7 @@ import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { apiFetch } from '../lib/apiClient';
 import { exportRowsToCsv, exportRowsToExcel, formatCurrency } from '../lib/upiAndExport';
+import { AnimatedNumber, MotionCard } from '../components/MotionPrimitives';
 import {
   formatAppDate,
   tr,
@@ -538,43 +539,64 @@ export const ReportsPage: React.FC = () => {
       </div>
 
       {/* Period Financial Summary Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3.5">
-          <div className="text-[11px] text-[#6D665E]">{tr(language, 'Gross Revenue', 'మొత్తం ఆదాయం')}</div>
-          <div className="text-base font-bold font-mono text-[#0A2240] dark:text-white mt-0.5">
-            {formatCurrency(summary.grossSales)}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <MotionCard
+          delay={0}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-4 shadow-sm slp-card-lift"
+        >
+          <div className="text-[11px] font-medium text-[#6D665E] dark:text-slate-400">
+            {tr(language, 'Gross Revenue', 'మొత్తం ఆదాయం')}
           </div>
-          <div className="text-[11px] text-[#8A8279]">
+          <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-[#0A2240] dark:text-white mt-0.5">
+            <AnimatedNumber value={summary.grossSales} format={(n) => formatCurrency(n)} />
+          </div>
+          <div className="text-[11px] text-[#8A8279] mt-0.5">
             {language === 'te' ? `${summary.billCount} ఇన్వాయిస్‌లు` : `${summary.billCount} invoices`}
           </div>
-        </div>
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3.5">
-          <div className="text-[11px] text-[#6D665E]">{tr(language, 'Collected', 'వసూలైనది')}</div>
-          <div className="text-base font-bold font-mono text-[#15803D] dark:text-emerald-400 mt-0.5">
-            {formatCurrency(summary.collected)}
+        </MotionCard>
+        <MotionCard
+          delay={0.05}
+          glowTone="emerald"
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#C5E8D1] dark:border-emerald-900/60 p-4 shadow-sm slp-card-lift"
+        >
+          <div className="text-[11px] font-medium text-[#6D665E] dark:text-slate-400">
+            {tr(language, 'Collected', 'వసూలైనది')}
           </div>
-          <div className="text-[11px] text-[#8A8279]">
+          <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-[#15803D] dark:text-emerald-400 mt-0.5">
+            <AnimatedNumber value={summary.collected} format={(n) => formatCurrency(n)} />
+          </div>
+          <div className="text-[11px] text-[#8A8279] mt-0.5">
             {tr(language, 'Discounts:', 'తగ్గింపులు:')} {formatCurrency(summary.totalDiscount)}
           </div>
-        </div>
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3.5">
-          <div className="text-[11px] text-[#6D665E]">{tr(language, 'Pending Dues', 'రావాల్సిన బాకీలు')}</div>
-          <div className="text-base font-bold font-mono text-amber-600 dark:text-amber-400 mt-0.5">
-            {formatCurrency(summary.pending)}
+        </MotionCard>
+        <MotionCard
+          delay={0.1}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#F0D9B5] dark:border-amber-900/60 p-4 shadow-sm slp-card-lift"
+        >
+          <div className="text-[11px] font-medium text-[#6D665E] dark:text-slate-400">
+            {tr(language, 'Pending Dues', 'రావాల్సిన బాకీలు')}
           </div>
-          <div className="text-[11px] text-[#8A8279]">{tr(language, 'Receivable balance', 'రావాల్సిన బ్యాలెన్స్')}</div>
-        </div>
-        <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3.5">
-          <div className="text-[11px] text-[#6D665E] flex items-center gap-1">
+          <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400 mt-0.5">
+            <AnimatedNumber value={summary.pending} format={(n) => formatCurrency(n)} />
+          </div>
+          <div className="text-[11px] text-[#8A8279] mt-0.5">
+            {tr(language, 'Receivable balance', 'రావాల్సిన బ్యాలెన్స్')}
+          </div>
+        </MotionCard>
+        <MotionCard
+          delay={0.15}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-4 shadow-sm slp-card-lift"
+        >
+          <div className="text-[11px] font-medium text-[#6D665E] dark:text-slate-400 flex items-center gap-1">
             <TrendingUp className="w-3 h-3 text-[#06B6D4]" /> {tr(language, 'Est. Gross Profit', 'అంచనా స్థూల లాభం')}
           </div>
-          <div className="text-base font-bold font-mono text-[#9A4307] dark:text-amber-400 mt-0.5">
-            {formatCurrency(summary.grossProfit)}
+          <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-[#9A4307] dark:text-amber-400 mt-0.5">
+            <AnimatedNumber value={summary.grossProfit} format={(n) => formatCurrency(n)} />
           </div>
-          <div className="text-[11px] text-[#8A8279]">
+          <div className="text-[11px] text-[#8A8279] mt-0.5">
             {tr(language, 'COGS:', 'కొనుగోలు ఖర్చు:')} {formatCurrency(summary.estimatedCogs)}
           </div>
-        </div>
+        </MotionCard>
       </div>
 
       {aiError && (

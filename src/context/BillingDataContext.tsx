@@ -2408,9 +2408,11 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }) => {
       if (!actorUser || !userAccount) throw new Error(pickMsg('Authentication required.', 'లాగిన్ అవసరం.'));
       if (params.amount <= 0) throw new Error(pickMsg('Payment amount must be greater than zero.', 'చెల్లింపు మొత్తం సున్నా కంటే ఎక్కువగా ఉండాలి.'));
+      const isSafeDocId = (val?: string | null): val is string =>
+        typeof val === 'string' && val.length >= 1 && val.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(val);
 
       setSyncState(navigator.onLine ? 'synchronizing' : 'offline');
-      const creatorName = userAccount.displayName || actorUser.email || 'Staff';
+      const creatorName = (userAccount.displayName || actorUser.email || 'Staff').slice(0, 120);
 
       const runOfflinePayment = async () => {
         const cachedBill = bills.find((b) => b.id === params.billId);
@@ -2421,7 +2423,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
         const nextPaid = Math.round((cachedBill.amountPaid + payAmount) * 100) / 100;
         const nextPending = Math.max(0, Math.round((cachedBill.grandTotal - nextPaid) * 100) / 100);
-        const nextStatus = nextPending === 0 ? 'paid' : 'partial';
+        const nextStatus: Bill['paymentStatus'] = nextPending === 0 ? 'paid' : 'partial';
 
         const batch = writeBatch(db);
         batch.update(doc(db, 'bills', params.billId), {
@@ -2432,20 +2434,22 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           updatedAt: serverTimestamp(),
         });
         const matchingInvoice = invoices.find((inv) => inv.billId === cachedBill.id);
-        if (matchingInvoice) {
+        if (matchingInvoice && isSafeDocId(matchingInvoice.id)) {
           batch.update(doc(db, 'invoices', matchingInvoice.id), {
             paymentStatus: nextStatus,
             updatedAt: serverTimestamp(),
           });
         }
-        batch.update(doc(db, 'publicInvoices', cachedBill.publicToken), {
-          amountPaid: nextPaid,
-          pendingBalance: nextPending,
-          paymentMethod: params.method,
-          paymentStatus: nextStatus,
-          updatedAt: serverTimestamp(),
-        });
-        if (cachedBill.customerId) {
+        if (isSafeDocId(cachedBill.publicToken)) {
+          batch.update(doc(db, 'publicInvoices', cachedBill.publicToken), {
+            amountPaid: nextPaid,
+            pendingBalance: nextPending,
+            paymentMethod: params.method,
+            paymentStatus: nextStatus,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (isSafeDocId(cachedBill.customerId)) {
           const cachedCust = customers.find((c) => c.id === cachedBill.customerId);
           const nextOutstanding = Math.max(
             0,
@@ -2474,11 +2478,18 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           status: 'completed',
           type: 'payment',
           recordedByUid: effectiveUid,
-          recordedByName: creatorName.slice(0, 120),
+          recordedByName: creatorName,
           notes: (params.notes || '').trim().slice(0, 300),
           createdAt: serverTimestamp(),
         });
         await commitWithOfflineSupport(batch.commit());
+        setRawBills((prev) =>
+          prev.map((b) =>
+            b.id === params.billId
+              ? { ...b, amountPaid: nextPaid, pendingBalance: nextPending, paymentMethod: params.method, paymentStatus: nextStatus }
+              : b
+          )
+        );
         setSyncState('offline');
         showNotice(
           'offline',
@@ -2494,123 +2505,165 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         return;
       }
 
+      if (!auth.currentUser) {
+        throw new Error(
+          pickMsg(
+            'Please sign in again with Google or your password to record payments online.',
+            'ఆన్‌లైన్‌లో చెల్లింపు నమోదు చేయడానికి దయచేసి గూగుల్ లేదా పాస్‌వర్డ్‌తో మళ్లీ లాగిన్ అవ్వండి.'
+          )
+        );
+      }
+
+      let finalPaid = 0;
+      let finalPending = 0;
+      let finalStatus: Bill['paymentStatus'] = 'paid';
+      let finalPayAmount = 0;
+
       try {
         await runTransaction(db, async (tx) => {
-        const billRef = doc(db, 'bills', params.billId);
-        const billSnap = await tx.get(billRef);
-        if (!billSnap.exists()) throw new Error(pickMsg('Bill not found.', 'బిల్ కనుగొనబడలేదు.'));
-        const billData = billSnap.data() as Bill;
-        if (billData.billStatus !== 'active') throw new Error(pickMsg('Cannot record payment on a cancelled or refunded bill.', 'రద్దు చేసిన లేదా వాపసు చేసిన బిల్‌పై చెల్లింపు నమోదు చేయలేరు.'));
+          const billRef = doc(db, 'bills', params.billId);
+          const billSnap = await tx.get(billRef);
+          if (!billSnap.exists()) throw new Error(pickMsg('Bill not found.', 'బిల్ కనుగొనబడలేదు.'));
+          const billData = billSnap.data() as Bill;
+          if (billData.billStatus !== 'active') {
+            throw new Error(pickMsg('Cannot record payment on a cancelled or refunded bill.', 'రద్దు చేసిన లేదా వాపసు చేసిన బిల్‌పై చెల్లింపు నమోదు చేయలేరు.'));
+          }
 
-        const payAmount = Math.min(billData.pendingBalance, Math.round(params.amount * 100) / 100);
-        if (payAmount <= 0) throw new Error(pickMsg('Bill has no pending balance.', 'బిల్‌లో బాకీ మొత్తం లేదు.'));
+          const payAmount = Math.min(Number(billData.pendingBalance || 0), Math.round(params.amount * 100) / 100);
+          if (payAmount <= 0) throw new Error(pickMsg('Bill has no pending balance.', 'బిల్‌లో బాకీ మొత్తం లేదు.'));
 
-        const nextPaid = Math.round((billData.amountPaid + payAmount) * 100) / 100;
-        const nextPending = Math.max(0, Math.round((billData.grandTotal - nextPaid) * 100) / 100);
-        const nextStatus = nextPending === 0 ? 'paid' : 'partial';
+          const nextPaid = Math.round((Number(billData.amountPaid || 0) + payAmount) * 100) / 100;
+          const nextPending = Math.max(0, Math.round((Number(billData.grandTotal || 0) - nextPaid) * 100) / 100);
+          const nextStatus: Bill['paymentStatus'] = nextPending === 0 ? 'paid' : 'partial';
 
-        const matchingInvoice = invoices.find((inv) => inv.billId === billData.id);
-        const [custSnap, invSnap, pubSnap] = await Promise.all([
-          billData.customerId ? tx.get(doc(db, 'customers', billData.customerId)) : Promise.resolve(null),
-          matchingInvoice ? tx.get(doc(db, 'invoices', matchingInvoice.id)) : Promise.resolve(null),
-          billData.publicToken ? tx.get(doc(db, 'publicInvoices', billData.publicToken)) : Promise.resolve(null),
-        ]);
+          finalPaid = nextPaid;
+          finalPending = nextPending;
+          finalStatus = nextStatus;
+          finalPayAmount = payAmount;
 
-        tx.update(billRef, {
-          amountPaid: nextPaid,
-          pendingBalance: nextPending,
-          paymentMethod: params.method,
-          paymentStatus: nextStatus,
-          updatedAt: serverTimestamp(),
-        });
+          const matchingInvoice = invoices.find((inv) => inv.billId === billData.id);
+          const safeCustId = isSafeDocId(billData.customerId) ? billData.customerId : null;
+          const safeInvId = matchingInvoice && isSafeDocId(matchingInvoice.id) ? matchingInvoice.id : null;
+          const safePubToken = isSafeDocId(billData.publicToken) ? billData.publicToken : null;
 
-        if (matchingInvoice && invSnap && invSnap.exists()) {
-          tx.update(doc(db, 'invoices', matchingInvoice.id), {
-            paymentStatus: nextStatus,
-            updatedAt: serverTimestamp(),
-          });
-        }
+          const [custSnap, invSnap, pubSnap] = await Promise.all([
+            safeCustId ? tx.get(doc(db, 'customers', safeCustId)) : Promise.resolve(null),
+            safeInvId ? tx.get(doc(db, 'invoices', safeInvId)) : Promise.resolve(null),
+            safePubToken ? tx.get(doc(db, 'publicInvoices', safePubToken)) : Promise.resolve(null),
+          ]);
 
-        if (billData.publicToken && pubSnap && pubSnap.exists()) {
-          tx.update(doc(db, 'publicInvoices', billData.publicToken), {
+          tx.update(billRef, {
             amountPaid: nextPaid,
             pendingBalance: nextPending,
             paymentMethod: params.method,
             paymentStatus: nextStatus,
             updatedAt: serverTimestamp(),
           });
-        }
 
-        if (custSnap && custSnap.exists() && billData.customerId) {
-          const cData = custSnap.data() as Customer;
-          tx.update(doc(db, 'customers', billData.customerId), {
-            outstandingBalance: Math.max(0, Math.round(((cData.outstandingBalance || 0) - payAmount) * 100) / 100),
-            updatedAt: serverTimestamp(),
+          if (safeInvId && invSnap && invSnap.exists()) {
+            tx.update(doc(db, 'invoices', safeInvId), {
+              paymentStatus: nextStatus,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (safePubToken && pubSnap && pubSnap.exists()) {
+            tx.update(doc(db, 'publicInvoices', safePubToken), {
+              amountPaid: nextPaid,
+              pendingBalance: nextPending,
+              paymentMethod: params.method,
+              paymentStatus: nextStatus,
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          if (safeCustId && custSnap && custSnap.exists()) {
+            const cData = custSnap.data() as Customer;
+            tx.update(doc(db, 'customers', safeCustId), {
+              outstandingBalance: Math.max(0, Math.round((Number(cData.outstandingBalance || 0) - payAmount) * 100) / 100),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          const effectiveUid = auth.currentUser?.uid || actorUser.uid;
+          const safeBillNumber = String(billData.billNumber || billData.id).slice(0, 40);
+          const safeCustomerName = String(billData.customerName || 'Customer').slice(0, 160);
+          const payId = generateSafeId('pay');
+          tx.set(doc(db, 'payments', payId), {
+            id: payId,
+            businessId,
+            ownerUid: accessContext.ownerUid,
+            authorizedUids: accessContext.authorizedUids,
+            authorizedEmails: accessContext.authorizedEmails,
+            billId: billData.id,
+            billNumber: safeBillNumber,
+            customerId: safeCustId || '',
+            customerName: safeCustomerName,
+            amount: payAmount,
+            method: params.method,
+            referenceId: (params.referenceId || '').trim().slice(0, 120),
+            status: 'completed',
+            type: 'payment',
+            recordedByUid: effectiveUid,
+            recordedByName: creatorName,
+            notes: (params.notes || '').trim().slice(0, 300),
+            createdAt: serverTimestamp(),
           });
-        }
 
-        const effectiveUid = auth.currentUser?.uid || actorUser.uid;
-        const payId = generateSafeId('pay');
-        tx.set(doc(db, 'payments', payId), {
-          id: payId,
-          businessId,
-          ownerUid: accessContext.ownerUid,
-          authorizedUids: accessContext.authorizedUids,
-          authorizedEmails: accessContext.authorizedEmails,
-          billId: billData.id,
-          billNumber: billData.billNumber.slice(0, 40),
-          customerId: billData.customerId || '',
-          customerName: billData.customerName.slice(0, 160),
-          amount: payAmount,
-          method: params.method,
-          referenceId: (params.referenceId || '').trim().slice(0, 120),
-          status: 'completed',
-          type: 'payment',
-          recordedByUid: effectiveUid,
-          recordedByName: creatorName.slice(0, 120),
-          notes: (params.notes || '').trim().slice(0, 300),
-          createdAt: serverTimestamp(),
+          const notifId = generateSafeId('notif');
+          tx.set(doc(db, 'notifications', notifId), {
+            id: notifId,
+            businessId,
+            ownerUid: accessContext.ownerUid,
+            authorizedUids: accessContext.authorizedUids,
+            authorizedEmails: accessContext.authorizedEmails,
+            title: `Payment Received · ${safeBillNumber}`.slice(0, 160),
+            message: `₹${payAmount.toFixed(2)} received via ${params.method} from ${safeCustomerName}.`.slice(0, 400),
+            type: 'payment',
+            relatedRecordType: 'bill',
+            relatedRecordId: billData.id,
+            billNumber: safeBillNumber,
+            amount: payAmount,
+            customerName: safeCustomerName,
+            creatorName,
+            isRead: false,
+            createdAt: serverTimestamp(),
+          });
+
+          const audId = generateSafeId('aud');
+          tx.set(doc(db, 'auditLogs', audId), {
+            id: audId,
+            businessId,
+            ownerUid: accessContext.ownerUid,
+            authorizedUids: accessContext.authorizedUids,
+            authorizedEmails: accessContext.authorizedEmails,
+            action: 'RECORD_PAYMENT',
+            entityType: 'bill',
+            entityId: billData.id,
+            summary: `Recorded ₹${payAmount.toFixed(2)} (${params.method}) on ${safeBillNumber}. New status: ${nextStatus}.`.slice(0, 400),
+            actorUid: effectiveUid,
+            actorEmail: (actorUser.email || '').slice(0, 160),
+            actorName: creatorName,
+            createdAt: serverTimestamp(),
+          });
         });
 
-        const notifId = generateSafeId('notif');
-        tx.set(doc(db, 'notifications', notifId), {
-          id: notifId,
-          businessId,
-          ownerUid: accessContext.ownerUid,
-          authorizedUids: accessContext.authorizedUids,
-          authorizedEmails: accessContext.authorizedEmails,
-          title: `Payment Received · ${billData.billNumber}`.slice(0, 160),
-          message: `₹${payAmount.toFixed(2)} received via ${params.method} from ${billData.customerName}.`.slice(0, 400),
-          type: 'payment',
-          relatedRecordType: 'bill',
-          relatedRecordId: billData.id,
-          billNumber: billData.billNumber.slice(0, 40),
-          amount: payAmount,
-          customerName: billData.customerName.slice(0, 160),
-          creatorName: creatorName.slice(0, 120),
-          isRead: false,
-          createdAt: serverTimestamp(),
-        });
-
-        const audId = generateSafeId('aud');
-        tx.set(doc(db, 'auditLogs', audId), {
-          id: audId,
-          businessId,
-          ownerUid: accessContext.ownerUid,
-          authorizedUids: accessContext.authorizedUids,
-          authorizedEmails: accessContext.authorizedEmails,
-          action: 'RECORD_PAYMENT',
-          entityType: 'bill',
-          entityId: billData.id,
-          summary: `Recorded ₹${payAmount.toFixed(2)} (${params.method}) on ${billData.billNumber}. New status: ${nextStatus}.`.slice(0, 400),
-          actorUid: effectiveUid,
-          actorEmail: (actorUser.email || '').slice(0, 160),
-          actorName: creatorName.slice(0, 120),
-          createdAt: serverTimestamp(),
-        });
-      });
-      setSyncState('saved');
-      setLastSyncedAt(new Date());
+        setRawBills((prev) =>
+          prev.map((b) =>
+            b.id === params.billId
+              ? { ...b, amountPaid: finalPaid, pendingBalance: finalPending, paymentMethod: params.method, paymentStatus: finalStatus }
+              : b
+          )
+        );
+        setSyncState('saved');
+        setLastSyncedAt(new Date());
+        showNotice(
+          'synced',
+          pickMsg(
+            `Payment ₹${finalPayAmount.toFixed(2)} recorded (${finalStatus === 'paid' ? 'Paid' : 'Partial'})`,
+            `చెల్లింపు ₹${finalPayAmount.toFixed(2)} నమోదైంది (${finalStatus === 'paid' ? 'చెల్లించబడింది' : 'పాక్షికం'})`
+          )
+        );
       } catch (txErr) {
         const msg = txErr instanceof Error ? txErr.message.toLowerCase() : '';
         if (!navigator.onLine || msg.includes('offline') || msg.includes('unavailable') || msg.includes('network')) {
@@ -2620,7 +2673,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       }
     },
-    [actorUser, userAccount, businessId, accessContext, invoices, bills, customers, showNotice]
+    [actorUser, userAccount, businessId, accessContext, invoices, bills, customers, showNotice, pickMsg]
   );
 
   const cancelBillAtomic = useCallback(
@@ -2631,6 +2684,14 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           pickMsg(
             'Staff cannot cancel or delete bills directly. Request owner approval instead.',
             'సిబ్బంది నేరుగా బిల్లులను రద్దు లేదా తొలగించలేరు. దయచేసి యజమాని ఆమోదం అభ్యర్థించండి.'
+          )
+        );
+      }
+      if (navigator.onLine && !auth.currentUser) {
+        throw new Error(
+          pickMsg(
+            'Please sign in again with Google or your password to cancel bills online.',
+            'ఆన్‌లైన్‌లో బిల్ రద్దు చేయడానికి దయచేసి గూగుల్ లేదా పాస్‌వర్డ్‌తో మళ్లీ లాగిన్ అవ్వండి.'
           )
         );
       }

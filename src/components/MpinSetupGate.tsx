@@ -14,7 +14,7 @@ import { useAuth } from '../context/AuthContext';
 import { maskEmail } from '../lib/e2eCrypto';
 import { resolveBusinessLogoUrl } from '../lib/seedData';
 import { tr, translateBusinessName, translatePersonName } from '../lib/i18n';
-import { BrandVideoEmblem } from './BrandVideoEmblem';
+import { AnimatedLogoBackdrop, AnimatedLogoEmblem } from './AnimatedLogoBackdrop';
 
 interface MpinSetupGateProps {
   onComplete: () => void;
@@ -133,16 +133,12 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
 
   return (
     <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-center bg-gradient-to-b from-[#FFFDF7] via-[#FAF3E3] to-[#F2E5CB] lg:bg-gradient-to-br lg:from-[#160D06] lg:via-[#26170A] lg:to-[#120A04] text-[#3F2811]">
-      {/* Subtle Animated Brand Background */}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden">
-        <div className="w-[340px] h-[340px] sm:w-[460px] sm:h-[460px] rounded-full overflow-hidden opacity-[0.09] lg:opacity-[0.16] lg:mix-blend-screen [mask-image:radial-gradient(circle,black_46%,transparent_74%)] [-webkit-mask-image:radial-gradient(circle,black_46%,transparent_74%)]">
-          <BrandVideoEmblem
-            fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
-            decorative
-            className="w-full h-full object-cover scale-105"
-          />
-        </div>
-      </div>
+      {/* Full-Attention Animated First-Logo Background */}
+      <AnimatedLogoBackdrop
+        src={resolveBusinessLogoUrl(undefined, language)}
+        intensity="login"
+        className="absolute inset-0"
+      />
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -210,17 +206,11 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                 className="w-full space-y-3"
               >
                 <div className="flex flex-col items-center text-center">
-                  <div className="relative w-24 h-24 flex items-center justify-center">
-                    <div className="absolute inset-0 rounded-full border border-dashed border-[#C8933A]/65 animate-slp-orbit" />
-                    <div className="relative w-20 h-20 rounded-full bg-[#0B0907] border-2 border-[#E2BA68] shadow-md overflow-hidden flex items-center justify-center">
-                      <BrandVideoEmblem
-                        fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
-                        alt={translateBusinessName(undefined, language)}
-                        className="w-full h-full object-cover scale-[1.03]"
-                        imageClassName="w-full h-full object-contain bg-white p-1"
-                      />
-                    </div>
-                  </div>
+                  <AnimatedLogoEmblem
+                    src={resolveBusinessLogoUrl(undefined, language)}
+                    alt={translateBusinessName(undefined, language)}
+                    sizeClass="w-24 h-24"
+                  />
 
                   <div className="mt-1.5 text-[11px] font-semibold text-[#8E611E] truncate max-w-full">
                     {translatePersonName(userAccount?.displayName || firebaseUser?.displayName, language)} ·{' '}

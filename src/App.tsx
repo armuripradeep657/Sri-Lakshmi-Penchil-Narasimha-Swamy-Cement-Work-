@@ -34,7 +34,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { BrandVideoEmblem } from './components/BrandVideoEmblem';
+import { AnimatedLogoBackdrop } from './components/AnimatedLogoBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LegalFooterLinks } from './components/LegalModals';
 import { MpinSetupGate } from './components/MpinSetupGate';
@@ -45,6 +45,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { BillingDataProvider, CartItemInput, useBillingData } from './context/BillingDataContext';
 import { apiFetch } from './lib/apiClient';
 import { maskEmail, maskPhone } from './lib/e2eCrypto';
+import { sendDirectMobileNotification } from './lib/mobileNotifications';
 import { SecurityWarningEvent, subscribeSecurityWarnings } from './lib/securityGuard';
 import { getCopyrightNotice, resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './lib/seedData';
 import { getDefaultProductImage, resolveProductImage } from './lib/productImages';
@@ -292,13 +293,6 @@ const AuthenticatedShell: React.FC = () => {
   const ownerAlertTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!isAdmin) {
-      seenNotifIdsRef.current.clear();
-      notifBootstrappedRef.current = false;
-      setOwnerLiveAlert(null);
-      return;
-    }
-
     if (!notifBootstrappedRef.current) {
       notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
       const t = window.setTimeout(() => {
@@ -307,18 +301,56 @@ const AuthenticatedShell: React.FC = () => {
       return () => window.clearTimeout(t);
     }
 
-    const freshAlert = notifications.find((n) => {
-      if (seenNotifIdsRef.current.has(n.id) || n.isRead) return false;
+    const unseenFresh = notifications.filter((n) => !seenNotifIdsRef.current.has(n.id) && !n.isRead);
+    notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
+
+    if (unseenFresh.length === 0) return;
+
+    const myName = (userAccount?.displayName || '').trim().toLowerCase();
+
+    // Send direct mobile OS notifications for fresh app events
+    for (const n of unseenFresh.slice(0, 3)) {
+      const creator = (n.creatorName || '').trim().toLowerCase();
+      const isOwnBillNotif = n.type === 'bill' && Boolean(myName) && creator === myName;
+      if (isOwnBillNotif) continue;
+
+      if (!isAdmin && n.type !== 'approval_decision' && n.type !== 'security_alert') {
+        continue;
+      }
+
+      const targetPage: NavPageId =
+        n.type === 'approval_request' || n.type === 'security_alert'
+          ? 'notifications'
+          : n.type === 'low_stock'
+          ? 'inventory'
+          : n.type === 'payment'
+          ? 'payments'
+          : n.type === 'device'
+          ? 'devices'
+          : 'bill-history';
+
+      void sendDirectMobileNotification({
+        title: translateSystemText(n.title, language),
+        body: translateSystemText(n.message, language),
+        tag: `slp_notif_${n.id}`,
+        page: targetPage,
+        urgent: n.type === 'security_alert' || n.type === 'approval_request',
+      });
+    }
+
+    if (!isAdmin) {
+      setOwnerLiveAlert(null);
+      return;
+    }
+
+    const freshAlert = unseenFresh.find((n) => {
       if (n.type === 'security_alert') return true;
       if (n.type === 'bill') {
-        const myName = (userAccount?.displayName || '').trim().toLowerCase();
         const creator = (n.creatorName || '').trim().toLowerCase();
         return Boolean(creator) && creator !== myName;
       }
-      return n.type === 'approval_request';
+      return n.type === 'approval_request' || n.type === 'payment' || n.type === 'low_stock';
     });
-
-    notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
 
     if (freshAlert) {
       setOwnerLiveAlert({
@@ -328,6 +360,10 @@ const AuthenticatedShell: React.FC = () => {
         targetPage:
           freshAlert.type === 'approval_request' || freshAlert.type === 'security_alert'
             ? 'notifications'
+            : freshAlert.type === 'payment'
+            ? 'payments'
+            : freshAlert.type === 'low_stock'
+            ? 'inventory'
             : 'bill-history',
       });
       if (ownerAlertTimerRef.current) window.clearTimeout(ownerAlertTimerRef.current);
@@ -337,13 +373,48 @@ const AuthenticatedShell: React.FC = () => {
     }
   }, [isAdmin, notifications, userAccount?.displayName, language]);
 
-  // Real-time client & server Security Warning listener (notifies Owner immediately on hack/intrusion attempts)
+  // Listen for notification click navigation from Service Worker or desktop notification
+  useEffect(() => {
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; page?: NavPageId } | null;
+      if (data?.type === 'SLP_NOTIFICATION_NAVIGATE' && data.page) {
+        handleNavigate(data.page);
+      }
+    };
+    const onCustomNav = (event: Event) => {
+      const detail = (event as CustomEvent<{ page?: NavPageId }>).detail;
+      if (detail?.page) {
+        handleNavigate(detail.page);
+      }
+    };
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', onSwMessage);
+    }
+    window.addEventListener('slp-navigate-page', onCustomNav);
+    return () => {
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      }
+      window.removeEventListener('slp-navigate-page', onCustomNav);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visibleNavItems]);
+
+  // Real-time client & server Security Warning listener (notifies Owner immediately on mobile + in-app)
   useEffect(() => {
     const unsub = subscribeSecurityWarnings((evt) => {
       setLiveSecurityWarning(evt);
+      void sendDirectMobileNotification({
+        title: language === 'te' ? evt.titleTe : evt.title,
+        body: language === 'te' ? evt.messageTe : evt.message,
+        tag: `slp_sec_${evt.kind}`,
+        page: 'notifications',
+        urgent: true,
+        bypassMute: true,
+      });
     });
     return () => unsub();
-  }, []);
+  }, [language]);
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -359,7 +430,7 @@ const AuthenticatedShell: React.FC = () => {
         const latest = data.alerts?.[0];
         if (latest && latest.timestamp > lastServerAlertTsRef.current) {
           lastServerAlertTsRef.current = latest.timestamp;
-          setLiveSecurityWarning({
+          const warningEvt: SecurityWarningEvent = {
             id: latest.id,
             kind: 'suspicious_activity',
             severity: latest.severity,
@@ -369,6 +440,15 @@ const AuthenticatedShell: React.FC = () => {
             messageTe: latest.summary,
             timestamp: latest.timestamp,
             blocked: true,
+          };
+          setLiveSecurityWarning(warningEvt);
+          void sendDirectMobileNotification({
+            title: language === 'te' ? warningEvt.titleTe : warningEvt.title,
+            body: warningEvt.message,
+            tag: `slp_srv_sec_${latest.id}`,
+            page: 'notifications',
+            urgent: true,
+            bypassMute: true,
           });
         }
       } catch {
@@ -380,7 +460,7 @@ const AuthenticatedShell: React.FC = () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isAdmin]);
+  }, [isAdmin, language]);
 
   const handleNavigate = (page: NavPageId) => {
     const allowed = visibleNavItems.some((item) => item.id === page);
@@ -630,22 +710,14 @@ const AuthenticatedShell: React.FC = () => {
         </div>
       </aside>
 
-      {/* Centered Entire-App Animated Brand Video Watermark (Radial-Feathered, Non-Blocking, Fallback-Safe) */}
-      <div
-        aria-hidden="true"
-        className={`pointer-events-none fixed inset-0 z-[25] flex items-center justify-center overflow-hidden ${
+      {/* Centered Entire-App Animated First-Logo Background (Non-Blocking, Full-Attention Logo Animation) */}
+      <AnimatedLogoBackdrop
+        src={watermarkSrc}
+        intensity="app"
+        className={`fixed inset-0 z-[25] ${
           sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-[252px]'
         }`}
-      >
-        <div className="w-[300px] h-[300px] sm:w-[420px] sm:h-[420px] rounded-full overflow-hidden opacity-[0.12] dark:opacity-[0.16] dark:mix-blend-screen [mask-image:radial-gradient(circle,black_46%,transparent_74%)] [-webkit-mask-image:radial-gradient(circle,black_46%,transparent_74%)] select-none">
-          <BrandVideoEmblem
-            fallbackImageSrc={watermarkSrc}
-            decorative
-            className="w-full h-full object-cover scale-105"
-            imageClassName="w-full h-full object-contain opacity-90"
-          />
-        </div>
-      </div>
+      />
 
       {/* Main Content Column */}
       <div className="relative z-10 flex-1 flex flex-col min-w-0 pt-16 lg:pt-0 pb-[82px] lg:pb-0">
@@ -1152,17 +1224,62 @@ const SPLASH_ORBS: Array<{ left: string; top: string; size: number; delay: numbe
 
 const RootRouter: React.FC = () => {
   const { authReady, activeUid, userAccount, accessDeniedReason, deviceRevoked, mpinLocked, language } = useAuth();
+  const fullSplashTitle = translateBusinessName(undefined, language);
   const [launchSplashVisible, setLaunchSplashVisible] = useState(true);
+  const [typedCount, setTypedCount] = useState(0);
   const [mpinSetupDismissed, setMpinSetupDismissed] = useState(false);
   const [unlockBurstVisible, setUnlockBurstVisible] = useState(false);
   const wasOnLoginRef = useRef(false);
 
+  // Unique letter-by-letter company name typing animation that completes cleanly before opening Login/App
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReduced) {
+      setTypedCount(fullSplashTitle.length);
+      const quickTimer = window.setTimeout(() => setLaunchSplashVisible(false), 600);
+      return () => window.clearTimeout(quickTimer);
+    }
+
+    setTypedCount(0);
+    let idx = 0;
+    let finishTimer: number | undefined;
+    const totalChars = fullSplashTitle.length;
+    const charStepMs = Math.max(24, Math.min(36, Math.round(1650 / Math.max(1, totalChars))));
+
+    const startDelay = window.setTimeout(() => {
+      const interval = window.setInterval(() => {
+        idx += 1;
+        setTypedCount(idx);
+        if (idx >= totalChars) {
+          window.clearInterval(interval);
+          finishTimer = window.setTimeout(() => {
+            setLaunchSplashVisible(false);
+          }, 520);
+        }
+      }, charStepMs);
+
+      // Clean up interval if unmounted mid-typing
+      cleanupInterval = () => window.clearInterval(interval);
+    }, 220);
+
+    let cleanupInterval: (() => void) | undefined;
+
+    // Hard safety cap so splash never interrupts or stalls opening the app
+    const safetyTimer = window.setTimeout(() => {
+      setTypedCount(totalChars);
       setLaunchSplashVisible(false);
-    }, 1500);
-    return () => window.clearTimeout(timer);
-  }, []);
+    }, 3400);
+
+    return () => {
+      window.clearTimeout(startDelay);
+      if (cleanupInterval) cleanupInterval();
+      if (finishTimer) window.clearTimeout(finishTimer);
+      window.clearTimeout(safetyTimer);
+    };
+  }, [fullSplashTitle]);
 
   useEffect(() => {
     setMpinSetupDismissed(isMpinSetupSkipped(activeUid));
@@ -1186,22 +1303,26 @@ const RootRouter: React.FC = () => {
   }, [isOnLoginScreen, activeUid, userAccount, mpinLocked, accessDeniedReason, deviceRevoked]);
 
   if (!authReady || launchSplashVisible) {
+    const typedText = fullSplashTitle.slice(0, typedCount);
+    const typingComplete = typedCount >= fullSplashTitle.length;
+    const splashLogo = resolveBusinessLogoUrl(undefined, language);
+
     return (
-      <div className="h-[100dvh] w-full bg-[radial-gradient(circle_at_50%_46%,#FFFDF7_0%,#F6EEDB_48%,#EAE0C7_100%)] dark:bg-[radial-gradient(circle_at_50%_46%,#241A0D_0%,#171007_55%,#0F0A04_100%)] text-[#6C4E1E] dark:text-[#F4D58D] flex flex-col items-center justify-center p-6 relative overflow-hidden select-none">
-        {/* Warm Sunlit Radiating Rays Behind Emblem */}
+      <div className="h-[100dvh] w-full bg-[radial-gradient(circle_at_50%_42%,#FFFDF7_0%,#F6EEDB_48%,#EAE0C7_100%)] dark:bg-[radial-gradient(circle_at_50%_42%,#241A0D_0%,#171007_55%,#0F0A04_100%)] text-[#6C4E1E] dark:text-[#F4D58D] flex flex-col items-center justify-center p-6 relative overflow-hidden select-none">
+        {/* Warm Sunlit Radiating Rays & Floating Gold Particles */}
         <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
           <div className="absolute inset-0 slp-sunburst-rays-center" />
           <motion.div
-            animate={{ scale: [0.96, 1.05, 0.96], opacity: [0.55, 0.88, 0.55] }}
-            transition={{ duration: 2.6, repeat: Infinity, ease: 'easeInOut' }}
-            className="absolute top-[46%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[320px] h-[320px] sm:w-[390px] sm:h-[390px] rounded-full bg-[radial-gradient(circle,rgba(244,205,112,0.44)_0%,rgba(232,188,88,0.16)_52%,transparent_75%)]"
+            animate={{ scale: [0.94, 1.08, 0.94], opacity: [0.5, 0.9, 0.5] }}
+            transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
+            className="absolute top-[42%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[320px] h-[320px] sm:w-[400px] sm:h-[400px] rounded-full bg-[radial-gradient(circle,rgba(244,205,112,0.46)_0%,rgba(232,188,88,0.16)_52%,transparent_75%)]"
           />
           {SPLASH_ORBS.map((orb, idx) => (
             <motion.span
               key={idx}
               initial={{ opacity: 0, scale: 0.4 }}
-              animate={{ opacity: [0.35, 0.9, 0.35], y: [0, -8, 0], scale: [0.9, 1.15, 0.9] }}
-              transition={{ duration: 2.8 + idx * 0.3, delay: orb.delay, repeat: Infinity, ease: 'easeInOut' }}
+              animate={{ opacity: [0.3, 0.92, 0.3], y: [0, -10, 0], scale: [0.88, 1.18, 0.88] }}
+              transition={{ duration: 2.6 + idx * 0.25, delay: orb.delay, repeat: Infinity, ease: 'easeInOut' }}
               className="absolute rounded-full bg-[#D9A136] dark:bg-[#F5C15C] shadow-[0_0_8px_rgba(217,161,54,0.65)]"
               style={{
                 left: orb.left,
@@ -1214,67 +1335,68 @@ const RootRouter: React.FC = () => {
         </div>
 
         <motion.div
-          initial={{ opacity: 0, scale: 0.9 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-          className="relative z-10 flex flex-col items-center text-center"
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+          className="relative z-10 flex flex-col items-center text-center max-w-md w-full px-3"
         >
-          {/* Circular Business Video Emblem with Concentric Golden Halo Rings */}
-          <div className="relative w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center">
-            {/* Outer Thin Golden Ring */}
+          {/* Unique Animated First Logo Medallion with Dual Counter-Rotating Golden Rings */}
+          <div className="relative w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center">
+            {/* Outer Dashed Orbital Golden Ring */}
             <motion.div
               aria-hidden="true"
-              initial={{ scale: 0.82, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute inset-0 rounded-full border border-[#CFA24B]/40 dark:border-[#F5C15C]/30"
+              animate={{ rotate: 360 }}
+              transition={{ duration: 16, repeat: Infinity, ease: 'linear' }}
+              className="absolute inset-0 rounded-full border border-dashed border-[#C7963A]/55 dark:border-[#F5C15C]/40"
             />
-            {/* Middle Thin Golden Ring */}
+            {/* Inner Counter-Rotating Halo Arc */}
             <motion.div
               aria-hidden="true"
-              initial={{ scale: 0.86, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.6, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-              className="absolute inset-3.5 rounded-full border border-[#C7963A]/55 dark:border-[#F5C15C]/45"
+              animate={{ rotate: -360 }}
+              transition={{ duration: 11, repeat: Infinity, ease: 'linear' }}
+              className="absolute inset-3 rounded-full border-[1.5px] border-transparent border-t-[#B88228] border-r-[#DFB65D]/60 dark:border-t-[#F5C15C] dark:border-r-[#F5C15C]/40"
             />
             {/* Soft Warm Golden Radial Aura */}
             <div
               aria-hidden="true"
-              className="absolute inset-5 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.92)_0%,rgba(235,192,98,0.44)_60%,transparent_80%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.34)_0%,rgba(217,154,46,0.12)_65%,transparent_85%)] blur-md"
+              className="absolute inset-5 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.95)_0%,rgba(235,192,98,0.45)_60%,transparent_80%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.34)_0%,rgba(217,154,46,0.12)_65%,transparent_85%)] blur-md"
             />
-            {/* Circular Animated Video Medallion */}
+            {/* Official First Logo Medallion */}
             <motion.div
-              initial={{ scale: 0.82, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: 'spring', stiffness: 220, damping: 20 }}
-              className="relative w-52 h-52 sm:w-60 sm:h-60 rounded-full bg-[#0B0907] border-[2.5px] border-[#DFB65D] shadow-[0_12px_40px_rgba(176,129,42,0.42)] overflow-hidden"
+              initial={{ scale: 0.72, opacity: 0, rotate: -6 }}
+              animate={{ scale: 1, opacity: 1, rotate: 0 }}
+              transition={{ type: 'spring', stiffness: 210, damping: 18 }}
+              className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-full bg-white border-[3px] border-[#DFB65D] shadow-[0_14px_44px_rgba(176,129,42,0.42)] overflow-hidden p-1"
             >
-              <BrandVideoEmblem
-                fallbackImageSrc={resolveBusinessLogoUrl(undefined, language)}
-                alt={translateBusinessName(undefined, language)}
-                className="w-full h-full object-cover scale-[1.03]"
-                imageClassName="w-full h-full object-contain bg-white p-2"
+              <img
+                src={splashLogo}
+                alt={fullSplashTitle}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-contain rounded-full"
               />
             </motion.div>
           </div>
 
-          {/* Crisp Uppercase Tracked Company Name */}
-          <motion.h1
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.18, duration: 0.42 }}
-            className="mt-5 font-display font-bold text-xs sm:text-sm tracking-[0.2em] uppercase text-[#7C5B23] dark:text-[#F4D58D] max-w-[300px] sm:max-w-[360px] leading-relaxed"
-          >
-            {translateBusinessName(undefined, language)}
-          </motion.h1>
-
-          {/* Minimalist Spinning Golden Arc Ring */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.28, duration: 0.35 }}
-            className="mt-5 w-8 h-8 rounded-full border-[2.5px] border-[#D4AF63]/30 border-t-[#9C7024] dark:border-[#F5C15C]/20 dark:border-t-[#F5C15C] animate-spin"
-          />
+          {/* Full Company Name Typing Animation */}
+          <div className="mt-6 min-h-[56px] sm:min-h-[60px] flex flex-col items-center justify-center w-full">
+            <h1 className="font-display font-extrabold text-sm sm:text-base tracking-[0.14em] uppercase text-[#0A2240] dark:text-[#F6DC97] leading-relaxed max-w-[340px] sm:max-w-[420px]">
+              <span>{typedText}</span>
+              <span
+                aria-hidden="true"
+                className={`inline-block align-middle ml-0.5 w-[2.5px] h-[1.15em] rounded-full bg-[#B88228] dark:bg-[#F5C15C] ${
+                  typingComplete ? 'opacity-0 transition-opacity duration-300' : 'animate-pulse'
+                }`}
+              />
+            </h1>
+            {/* Golden Sweep Accent Line Once Full Name Finishes Typing */}
+            <motion.div
+              aria-hidden="true"
+              initial={{ scaleX: 0, opacity: 0 }}
+              animate={{ scaleX: typingComplete ? 1 : 0.25, opacity: typingComplete ? 1 : 0.35 }}
+              transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
+              className="mt-2.5 h-[2px] w-36 rounded-full bg-gradient-to-r from-transparent via-[#C7963A] dark:via-[#F5C15C] to-transparent origin-center"
+            />
+          </div>
         </motion.div>
       </div>
     );

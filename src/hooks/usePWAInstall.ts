@@ -90,7 +90,8 @@ export function usePWAInstall() {
     checkStandalone();
 
     const userAgent = window.navigator.userAgent.toLowerCase();
-    setIsIOS(/iphone|ipad|ipod/.test(userAgent));
+    const isModernIpad = /macintosh/.test(userAgent) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1;
+    setIsIOS(/iphone|ipad|ipod/.test(userAgent) || isModernIpad);
     setIsAndroid(/android/.test(userAgent));
     try {
       setIsInIframe(window.self !== window.top);

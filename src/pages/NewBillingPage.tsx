@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -60,6 +60,159 @@ interface AddToCartOptions {
   customUnitPrice?: number;
   discount?: number;
   fixedPrice?: number;
+}
+
+const CART_DRAFT_STORAGE_PREFIX = 'slp_billing_cart_draft_v1_';
+const CART_DRAFT_MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
+const CART_AUTOSAVE_INTERVAL_MS = 5000;
+const CART_AUTOSAVE_DEBOUNCE_MS = 600;
+const VALID_PAYMENT_METHODS = new Set<PaymentMethod>(['Cash', 'UPI', 'Bank Transfer', 'Other', 'Unpaid']);
+
+interface PersistedBillingDraft {
+  version: 1;
+  savedAt: number;
+  cart: CartItemInput[];
+  selectedCustomerId: string;
+  customerName: string;
+  customerMobile: string;
+  customerAddress: string;
+  overallDiscount: number;
+  labourApplicable: boolean;
+  labourMode: 'per_piece' | 'fixed';
+  labourRatePerPiece: string;
+  labourFixedAmount: string;
+  autoApplicable: boolean;
+  autoChargeInput: string;
+  paymentMethod: PaymentMethod;
+  amountPaidInput: string;
+  paymentReference: string;
+  notes: string;
+}
+
+function sanitizeCartItemForStorage(item: CartItemInput): CartItemInput {
+  const safeImageUrl =
+    typeof item.imageUrl === 'string' && !item.imageUrl.startsWith('data:') && item.imageUrl.length <= 512
+      ? item.imageUrl
+      : '';
+  return {
+    productId: String(item.productId || '').slice(0, 128),
+    productCode: String(item.productCode || '').slice(0, 64),
+    productName: String(item.productName || '').slice(0, 180),
+    ...(item.variantLabel ? { variantLabel: String(item.variantLabel).slice(0, 80) } : {}),
+    ...(item.barcode ? { barcode: String(item.barcode).slice(0, 80) } : {}),
+    imageUrl: safeImageUrl,
+    quantity: Math.max(0.01, Math.round((Number(item.quantity) || 1) * 100) / 100),
+    ...(typeof item.fixedPrice === 'number' && Number.isFinite(item.fixedPrice) && item.fixedPrice >= 0
+      ? { fixedPrice: Math.round(item.fixedPrice * 100) / 100 }
+      : {}),
+    unitPrice: Math.max(0, Math.round((Number(item.unitPrice) || 0) * 100) / 100),
+    discount: Math.max(0, Math.round((Number(item.discount) || 0) * 100) / 100),
+    taxRate: 0,
+  };
+}
+
+function readBillingDraft(storageKey: string): PersistedBillingDraft | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedBillingDraft> | null;
+    if (!parsed || typeof parsed !== 'object' || parsed.version !== 1) {
+      window.localStorage.removeItem(storageKey);
+      return null;
+    }
+    const savedAt = typeof parsed.savedAt === 'number' ? parsed.savedAt : 0;
+    if (!savedAt || Date.now() - savedAt > CART_DRAFT_MAX_AGE_MS) {
+      window.localStorage.removeItem(storageKey);
+      return null;
+    }
+    if (!Array.isArray(parsed.cart) || parsed.cart.length === 0) {
+      window.localStorage.removeItem(storageKey);
+      return null;
+    }
+
+    const validCart: CartItemInput[] = [];
+    for (const rawItem of parsed.cart.slice(0, 200)) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const pid = typeof rawItem.productId === 'string' ? rawItem.productId.trim() : '';
+      const pname = typeof rawItem.productName === 'string' ? rawItem.productName.trim() : '';
+      const qty = Number(rawItem.quantity);
+      const price = Number(rawItem.unitPrice);
+      if (!pid || !pname || !Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price < 0) {
+        continue;
+      }
+      validCart.push(sanitizeCartItemForStorage(rawItem as CartItemInput));
+    }
+
+    if (validCart.length === 0) {
+      window.localStorage.removeItem(storageKey);
+      return null;
+    }
+
+    const paymentMethod =
+      typeof parsed.paymentMethod === 'string' && VALID_PAYMENT_METHODS.has(parsed.paymentMethod as PaymentMethod)
+        ? (parsed.paymentMethod as PaymentMethod)
+        : 'Cash';
+
+    return {
+      version: 1,
+      savedAt,
+      cart: validCart,
+      selectedCustomerId: typeof parsed.selectedCustomerId === 'string' ? parsed.selectedCustomerId.slice(0, 128) : '',
+      customerName: typeof parsed.customerName === 'string' ? parsed.customerName.slice(0, 120) : '',
+      customerMobile: typeof parsed.customerMobile === 'string' ? parsed.customerMobile.slice(0, 24) : '',
+      customerAddress: typeof parsed.customerAddress === 'string' ? parsed.customerAddress.slice(0, 240) : '',
+      overallDiscount:
+        typeof parsed.overallDiscount === 'number' && Number.isFinite(parsed.overallDiscount)
+          ? Math.max(0, parsed.overallDiscount)
+          : 0,
+      labourApplicable: parsed.labourApplicable === true,
+      labourMode: parsed.labourMode === 'fixed' ? 'fixed' : 'per_piece',
+      labourRatePerPiece: typeof parsed.labourRatePerPiece === 'string' ? parsed.labourRatePerPiece.slice(0, 20) : '',
+      labourFixedAmount: typeof parsed.labourFixedAmount === 'string' ? parsed.labourFixedAmount.slice(0, 20) : '',
+      autoApplicable: parsed.autoApplicable === true,
+      autoChargeInput: typeof parsed.autoChargeInput === 'string' ? parsed.autoChargeInput.slice(0, 20) : '',
+      paymentMethod,
+      amountPaidInput: typeof parsed.amountPaidInput === 'string' ? parsed.amountPaidInput.slice(0, 20) : '',
+      paymentReference: typeof parsed.paymentReference === 'string' ? parsed.paymentReference.slice(0, 120) : '',
+      notes: typeof parsed.notes === 'string' ? parsed.notes.slice(0, 400) : '',
+    };
+  } catch {
+    try {
+      window.localStorage.removeItem(storageKey);
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  }
+}
+
+function writeBillingDraft(storageKey: string, draft: PersistedBillingDraft): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(draft));
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
+function clearBillingDraft(storageKey: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(storageKey);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function buildCartItemKeys(items: CartItemInput[]): string[] {
+  const counts = new Map<string, number>();
+  return items.map((item) => {
+    const base = `${item.productId}::${item.variantLabel || 'BASE'}`;
+    const occ = counts.get(base) ?? 0;
+    counts.set(base, occ + 1);
+    return `${base}::${occ}`;
+  });
 }
 
 interface NewBillingPageProps {
@@ -138,9 +291,216 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   } | null>(null);
   const [billHighlight, setBillHighlight] = useState(false);
   const cartPanelRef = useRef<HTMLDivElement | null>(null);
+  const cartListRef = useRef<HTMLDivElement | null>(null);
   const chipTimerRef = useRef<number | null>(null);
   const paperNoticeTimerRef = useRef<number | null>(null);
   const billHighlightTimerRef = useRef<number | null>(null);
+  const newlyAddedTimerRef = useRef<number | null>(null);
+  const prefersReducedMotion = useReducedMotion();
+
+  const draftStorageKey = `${CART_DRAFT_STORAGE_PREFIX}${activeUid || 'default'}`;
+  const draftHydratedKeyRef = useRef<string | null>(null);
+  const lastSavedSignatureRef = useRef<string>('');
+  const [restoredDraftCount, setRestoredDraftCount] = useState<number | null>(null);
+
+  const cartItemKeys = useMemo(() => buildCartItemKeys(cart), [cart]);
+
+  const prevCartKeysRef = useRef<Set<string>>(new Set(cartItemKeys));
+  const [newlyAddedKeys, setNewlyAddedKeys] = useState<Set<string>>(() => new Set());
+
+  const currentDraftSnapshot = useMemo<PersistedBillingDraft>(
+    () => ({
+      version: 1,
+      savedAt: Date.now(),
+      cart: cart.map(sanitizeCartItemForStorage),
+      selectedCustomerId,
+      customerName,
+      customerMobile,
+      customerAddress,
+      overallDiscount,
+      labourApplicable,
+      labourMode,
+      labourRatePerPiece,
+      labourFixedAmount,
+      autoApplicable,
+      autoChargeInput,
+      paymentMethod,
+      amountPaidInput,
+      paymentReference,
+      notes,
+    }),
+    [
+      cart,
+      selectedCustomerId,
+      customerName,
+      customerMobile,
+      customerAddress,
+      overallDiscount,
+      labourApplicable,
+      labourMode,
+      labourRatePerPiece,
+      labourFixedAmount,
+      autoApplicable,
+      autoChargeInput,
+      paymentMethod,
+      amountPaidInput,
+      paymentReference,
+      notes,
+    ]
+  );
+
+  const latestDraftRef = useRef<PersistedBillingDraft>(currentDraftSnapshot);
+  latestDraftRef.current = currentDraftSnapshot;
+
+  const persistLatestDraft = useRef<(force?: boolean) => void>(() => {});
+  persistLatestDraft.current = (force = false) => {
+    if (draftHydratedKeyRef.current !== draftStorageKey) return;
+    const snap = latestDraftRef.current;
+    if (snap.cart.length === 0) {
+      if (lastSavedSignatureRef.current !== '') {
+        clearBillingDraft(draftStorageKey);
+        lastSavedSignatureRef.current = '';
+      }
+      return;
+    }
+    const signature = JSON.stringify({ ...snap, savedAt: 0 });
+    if (!force && signature === lastSavedSignatureRef.current) return;
+    writeBillingDraft(draftStorageKey, { ...snap, savedAt: Date.now() });
+    lastSavedSignatureRef.current = signature;
+  };
+
+  // Restore saved cart draft from localStorage on initial load / browser refresh
+  useEffect(() => {
+    if (draftHydratedKeyRef.current === draftStorageKey) return;
+    const saved = readBillingDraft(draftStorageKey);
+    draftHydratedKeyRef.current = draftStorageKey;
+
+    if (!saved) {
+      lastSavedSignatureRef.current = '';
+      return;
+    }
+
+    lastSavedSignatureRef.current = JSON.stringify({ ...saved, savedAt: 0 });
+
+    if (cart.length === 0) {
+      prevCartKeysRef.current = new Set(buildCartItemKeys(saved.cart));
+      setCart(saved.cart);
+      setRestoredDraftCount(saved.cart.length);
+    }
+
+    if (saved.selectedCustomerId) setSelectedCustomerId(saved.selectedCustomerId);
+    if (saved.customerName) setCustomerName(saved.customerName);
+    if (saved.customerMobile) setCustomerMobile(saved.customerMobile);
+    if (saved.customerAddress) setCustomerAddress(saved.customerAddress);
+    if (saved.overallDiscount > 0) setOverallDiscount(saved.overallDiscount);
+    if (saved.labourApplicable) setLabourApplicable(true);
+    setLabourMode(saved.labourMode);
+    if (saved.labourRatePerPiece) setLabourRatePerPiece(saved.labourRatePerPiece);
+    if (saved.labourFixedAmount) setLabourFixedAmount(saved.labourFixedAmount);
+    if (saved.autoApplicable) setAutoApplicable(true);
+    if (saved.autoChargeInput) setAutoChargeInput(saved.autoChargeInput);
+    setPaymentMethod(saved.paymentMethod);
+    if (saved.amountPaidInput) setAmountPaidInput(saved.amountPaidInput);
+    if (saved.paymentReference) setPaymentReference(saved.paymentReference);
+    if (saved.notes) setNotes(saved.notes);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftStorageKey]);
+
+  // Debounced auto-save after any cart or billing form change (clears immediately when cart becomes empty)
+  useEffect(() => {
+    if (draftHydratedKeyRef.current !== draftStorageKey) return;
+    if (cart.length === 0) {
+      clearBillingDraft(draftStorageKey);
+      lastSavedSignatureRef.current = '';
+      setRestoredDraftCount(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      persistLatestDraft.current(false);
+    }, CART_AUTOSAVE_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [currentDraftSnapshot, cart.length, draftStorageKey]);
+
+  // Periodic auto-save interval + synchronous flush on page refresh, tab hide, or unmount
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      persistLatestDraft.current(false);
+    }, CART_AUTOSAVE_INTERVAL_MS);
+
+    const handleFlush = () => {
+      persistLatestDraft.current(false);
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        persistLatestDraft.current(false);
+      }
+    };
+
+    window.addEventListener('beforeunload', handleFlush);
+    window.addEventListener('pagehide', handleFlush);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('beforeunload', handleFlush);
+      window.removeEventListener('pagehide', handleFlush);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      persistLatestDraft.current(false);
+    };
+  }, [draftStorageKey]);
+
+  const handleClearSavedDraft = () => {
+    setCart([]);
+    setSelectedCustomerId('');
+    setCustomerName(language === 'te' ? 'సాధారణ కస్టమర్' : 'Walk-in Customer');
+    setCustomerMobile('');
+    setCustomerAddress('');
+    setOverallDiscount(0);
+    setLabourApplicable(false);
+    setLabourMode('per_piece');
+    setLabourRatePerPiece('');
+    setLabourFixedAmount('');
+    setAutoApplicable(false);
+    setAutoChargeInput('');
+    setPaymentMethod('Cash');
+    setAmountPaidInput('');
+    setPaymentReference('');
+    setNotes('');
+    setRestoredDraftCount(null);
+    clearBillingDraft(draftStorageKey);
+    lastSavedSignatureRef.current = '';
+  };
+
+  useEffect(() => {
+    const prevKeys = prevCartKeysRef.current;
+    const added = cartItemKeys.filter((k) => !prevKeys.has(k));
+    prevCartKeysRef.current = new Set(cartItemKeys);
+
+    if (added.length > 0) {
+      setNewlyAddedKeys(new Set(added));
+      if (newlyAddedTimerRef.current) window.clearTimeout(newlyAddedTimerRef.current);
+      newlyAddedTimerRef.current = window.setTimeout(() => {
+        setNewlyAddedKeys(new Set());
+      }, 650);
+
+      // Keep the newest popped-in line item visible during rapid entry
+      window.requestAnimationFrame(() => {
+        const listEl = cartListRef.current;
+        if (listEl) {
+          listEl.scrollTo({
+            top: listEl.scrollHeight,
+            behavior: prefersReducedMotion ? 'auto' : 'smooth',
+          });
+        }
+      });
+    }
+  }, [cartItemKeys, prefersReducedMotion]);
+
+  useEffect(() => {
+    return () => {
+      if (newlyAddedTimerRef.current) window.clearTimeout(newlyAddedTimerRef.current);
+    };
+  }, []);
 
   const handleOpenBillView = () => {
     setMobilePane('cart');
@@ -432,6 +792,9 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
       });
       setSavedJustNow(true);
       setSavedBill(created);
+      clearBillingDraft(draftStorageKey);
+      lastSavedSignatureRef.current = '';
+      setRestoredDraftCount(null);
       setCart([]);
       setOverallDiscount(0);
       setLabourApplicable(false);
@@ -910,6 +1273,44 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
             </span>
           </div>
 
+          {/* Restored Draft Notice (only shown when a previous in-progress order was recovered) */}
+          <AnimatePresence>
+            {restoredDraftCount !== null && cart.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.18 }}
+                className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#FFF8EE] dark:bg-amber-950/40 border border-[#E8C89B] dark:border-amber-800/70 text-[11px] text-[#7A3B08] dark:text-amber-200"
+              >
+                <span className="font-medium leading-snug">
+                  {tr(
+                    language,
+                    `Recovered ${restoredDraftCount} item(s) from your unfinished order.`,
+                    `మీ అసంపూర్తి ఆర్డర్ నుండి ${restoredDraftCount} వస్తువు(లు) తిరిగి పొందబడ్డాయి.`
+                  )}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleClearSavedDraft}
+                    className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#DFC29B] dark:border-amber-800 text-[#B45309] dark:text-amber-300 font-semibold hover:bg-[#FEF3E2] transition"
+                  >
+                    {tr(language, 'Clear', 'తొలగించు')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRestoredDraftCount(null)}
+                    aria-label={tr(language, 'Dismiss notice', 'సూచనను మూసివేయండి')}
+                    className="p-1 rounded-lg text-[#9A5B13] hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* Customer Selection */}
           <div className="space-y-2.5 pb-4 border-b border-[#E5DDD3] dark:border-slate-800">
             <div className="flex items-center justify-between">
@@ -988,18 +1389,27 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
           </div>
 
           {/* Cart Items with Images */}
-          <div className="space-y-2.5 max-h-72 overflow-y-auto">
-            {cart.length === 0 ? (
-              <div className="py-8 text-center text-xs text-[#8A8279] border border-dashed border-[#E5DDD3] dark:border-slate-800 rounded-xl">
-                {tr(
-                  language,
-                  'Select products or size variants to build a bill.',
-                  'బిల్ తయారు చేయడానికి ఉత్పత్తులు లేదా సైజులను ఎంచుకోండి.'
-                )}
-              </div>
-            ) : (
-              <AnimatePresence initial={false}>
-                {cart.map((item, idx) => {
+          <div ref={cartListRef} className="space-y-2.5 max-h-72 overflow-y-auto overflow-x-hidden pr-0.5">
+            <AnimatePresence mode="popLayout" initial={false}>
+              {cart.length === 0 ? (
+                <motion.div
+                  key="empty-cart"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.15 }}
+                  className="py-8 text-center text-xs text-[#8A8279] border border-dashed border-[#E5DDD3] dark:border-slate-800 rounded-xl"
+                >
+                  {tr(
+                    language,
+                    'Select products or size variants to build a bill.',
+                    'బిల్ తయారు చేయడానికి ఉత్పత్తులు లేదా సైజులను ఎంచుకోండి.'
+                  )}
+                </motion.div>
+              ) : (
+                cart.map((item, idx) => {
+                  const itemKey = cartItemKeys[idx];
+                  const isNewlyAdded = newlyAddedKeys.has(itemKey);
                   const matchedProd = products.find((p) => p.id === item.productId);
                   const imgSrc = item.imageUrl || resolveProductImage(matchedProd, item.productName);
                   const cartItemTitle = translateCartProductName(
@@ -1015,13 +1425,39 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                   const isPriceModified = Math.abs(item.unitPrice - fixedPrice) >= 0.01 || (item.discount || 0) > 0;
                   return (
                     <motion.div
-                      key={`${item.productId}-${item.variantLabel || 'BASE'}-${idx}`}
+                      key={itemKey}
                       layout="position"
-                      initial={{ opacity: 0, y: 8, scale: 0.97 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, x: 16, scale: 0.95 }}
-                      transition={{ duration: 0.2 }}
-                      className="p-3 rounded-xl border border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950 space-y-2"
+                      initial={
+                        prefersReducedMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, scale: 0.92, y: -8 }
+                      }
+                      animate={
+                        prefersReducedMotion
+                          ? { opacity: 1 }
+                          : { opacity: 1, scale: 1, y: 0 }
+                      }
+                      exit={
+                        prefersReducedMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, scale: 0.94, x: 18 }
+                      }
+                      transition={
+                        prefersReducedMotion
+                          ? { duration: 0.12 }
+                          : {
+                              type: 'spring',
+                              stiffness: 460,
+                              damping: 28,
+                              mass: 0.75,
+                              opacity: { duration: 0.16, ease: 'easeOut' },
+                            }
+                      }
+                      className={`p-3 rounded-xl border space-y-2 transition-colors duration-300 ${
+                        isNewlyAdded
+                          ? 'border-[#C86D1F]/70 dark:border-amber-400/70 bg-[#FFF8EE] dark:bg-amber-950/25 shadow-sm shadow-[#C86D1F]/15'
+                          : 'border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -1162,15 +1598,21 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                           </button>
                         </div>
 
-                        <span className="font-mono font-bold tabular-nums text-xs text-[#0A2240] dark:text-white text-right">
+                        <motion.span
+                          key={`${itemKey}-${item.quantity}-${lineNet.toFixed(2)}`}
+                          initial={prefersReducedMotion ? false : { scale: 1.12 }}
+                          animate={{ scale: 1 }}
+                          transition={{ type: 'spring', stiffness: 520, damping: 26 }}
+                          className="font-mono font-bold tabular-nums text-xs text-[#0A2240] dark:text-white text-right origin-right"
+                        >
                           ₹{lineNet.toFixed(2)}
-                        </span>
+                        </motion.span>
                       </div>
                     </motion.div>
                   );
-                })}
-              </AnimatePresence>
-            )}
+                })
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Discount, Charges & Payment Controls */}

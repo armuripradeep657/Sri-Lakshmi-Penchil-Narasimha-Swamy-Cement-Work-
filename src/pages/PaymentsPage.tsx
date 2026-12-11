@@ -114,7 +114,7 @@ export const PaymentsPage: React.FC = () => {
     <div className="space-y-4">
       {/* KPI cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <MotionCard delay={0} className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-4 shadow-sm slp-card-lift">
+        <MotionCard delay={0} glowTone="emerald" className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-4 shadow-sm slp-card-lift">
           <div className="text-xs text-[#6D665E] flex items-center gap-1.5">
             <ArrowDownLeft className="w-3.5 h-3.5 text-[#15803D]" /> {tr(language, 'Total Collected', 'మొత్తం వసూలు')}
           </div>

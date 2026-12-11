@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -74,6 +74,7 @@ export const BillHistoryPage: React.FC = () => {
     logMessageDispatch,
   } = useBillingData();
   const { isAdmin, activeUid, language, privacyMode } = useAuth();
+  const prefersReducedMotion = useReducedMotion();
 
   const [sectionTab, setSectionTab] = useState<HistorySectionTab>(() => (isAdmin ? 'all' : 'bills'));
   const [creatorFilter, setCreatorFilter] = useState<CreatorFilter>('all');
@@ -365,6 +366,7 @@ export const BillHistoryPage: React.FC = () => {
           </MotionCard>
           <MotionCard
             delay={0.08}
+            glowTone="emerald"
             className="bg-white dark:bg-slate-900 border border-[#C5E8D1] dark:border-emerald-900/60 rounded-2xl p-3.5 shadow-sm slp-card-lift"
           >
             <div className="text-[11px] font-semibold tracking-wide text-[#6D665E] dark:text-slate-400">
@@ -638,7 +640,7 @@ export const BillHistoryPage: React.FC = () => {
                   : tr(language, 'You have not created any bills yet. Open New Billing to create one.', 'మీరు ఇంకా బిల్లులు చేయలేదు. కొత్త బిల్లు తెరిచి సృష్టించండి.')}
               </div>
             ) : (
-              scopedBills.map((bill) => {
+              scopedBills.map((bill, billIdx) => {
                 const dt = formatTimestamp(bill.createdAt);
                 const isOwnBill = bill.createdByUid === activeUid;
                 const canSelect = isAdmin;
@@ -661,8 +663,20 @@ export const BillHistoryPage: React.FC = () => {
                   bill.billStatus === 'active' &&
                   pendingDeleteBillIdSet.has(bill.id);
                 return (
-                  <div
+                  <motion.div
                     key={bill.id}
+                    initial={prefersReducedMotion ? false : { opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: 0.28,
+                      delay: prefersReducedMotion ? 0 : Math.min(billIdx, 8) * 0.035,
+                      ease: [0.22, 1, 0.36, 1],
+                    }}
+                    whileHover={
+                      prefersReducedMotion
+                        ? undefined
+                        : { x: 2, transition: { duration: 0.16, ease: 'easeOut' } }
+                    }
                     onPointerDown={(e) => handleBillPointerDown(e, bill.id, canSelect)}
                     onPointerMove={handleBillPointerMove}
                     onPointerUp={clearLongPressTimer}
@@ -670,10 +684,10 @@ export const BillHistoryPage: React.FC = () => {
                     onPointerLeave={clearLongPressTimer}
                     onContextMenu={(e) => handleBillContextMenu(e, canSelect)}
                     onClick={(e) => handleBillClick(e, bill, canSelect)}
-                    className={`p-3.5 space-y-2.5 transition-colors select-none sm:select-auto cursor-pointer ${
+                    className={`p-3.5 space-y-2.5 transition-[background-color,box-shadow] duration-200 select-none sm:select-auto cursor-pointer ${
                       isSelected
                         ? 'bg-[#F6F1EA] dark:bg-amber-950/25 ring-1 ring-inset ring-[#9A4307]/40 dark:ring-amber-400/50'
-                        : 'hover:bg-[#FAF8F5] dark:hover:bg-slate-800/40'
+                        : 'hover:bg-[#FAF8F5] dark:hover:bg-slate-800/45 hover:shadow-xs'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -832,10 +846,10 @@ export const BillHistoryPage: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => setPaymentModalBill(bill)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#C5E8D1] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 text-[11px] font-semibold"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#C5E8D1] dark:border-emerald-800 bg-[#E7F6EC] dark:bg-emerald-950/40 text-[#15803D] dark:text-emerald-300 text-[11px] font-bold"
                         >
                           <Wallet className="w-3 h-3" />
-                          {tr(language, 'Pay', 'చెల్లించు')}
+                          {tr(language, 'Mark Paid', 'చెల్లించినట్లు గుర్తించు')}
                         </button>
                       )}
                       {canCancel && bill.billStatus === 'active' && (
@@ -882,7 +896,7 @@ export const BillHistoryPage: React.FC = () => {
                         </button>
                       )}
                     </div>
-                  </div>
+                  </motion.div>
                 );
               })
             )}
@@ -1131,10 +1145,11 @@ export const BillHistoryPage: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => setPaymentModalBill(bill)}
-                                title={tr(language, 'Record Payment', 'చెల్లింపు నమోదు చేయి')}
-                                className="p-1.5 rounded-md border border-[#C5E8D1] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 hover:bg-[#E7F6EC] dark:hover:bg-emerald-950/50"
+                                title={tr(language, 'Mark Paid / Record Payment', 'చెల్లింపు నమోదు చేయి')}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#C5E8D1] dark:border-emerald-800 bg-[#E7F6EC] dark:bg-emerald-950/40 text-[#15803D] dark:text-emerald-300 hover:bg-[#D5F0DF] dark:hover:bg-emerald-950/70 text-[11px] font-bold"
                               >
-                                <Wallet className="w-3.5 h-3.5" />
+                                <Wallet className="w-3 h-3" />
+                                {tr(language, 'Mark Paid', 'చెల్లించు')}
                               </button>
                             )}
                             {isAdmin && bill.billStatus === 'active' && bill.amountPaid > 0 && (

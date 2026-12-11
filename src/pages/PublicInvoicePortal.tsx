@@ -16,6 +16,7 @@ import {
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import { db, isTransientFirestoreNetworkError } from '../lib/firebase';
+import { trackInvalidInvoiceLinkProbe } from '../lib/securityGuard';
 import { buildPhonePeUri, buildUpiUri, formatCurrency, loadFadedWatermarkDataUrl } from '../lib/upiAndExport';
 import {
   drawCode128OnCanvas,
@@ -24,8 +25,7 @@ import {
   getPublicInvoiceVerificationBarcode,
 } from '../lib/barcodeAndBillImage';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
-import { LegalFooterLinks } from '../components/LegalModals';
-import { ProductItemCounter } from '../components/ProductItemCounter';
+import { AnimatedLogoBackdrop } from '../components/AnimatedLogoBackdrop';
 import { resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from '../lib/seedData';
 import { Bill, BillItem, Business, Language, PublicInvoice, UpiSetting } from '../types/billing';
 import {
@@ -89,8 +89,13 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
 
   useEffect(() => {
     if (!/^[a-zA-Z0-9_-]{16,128}$/.test(token)) {
+      const wiped = trackInvalidInvoiceLinkProbe(token);
       setError(
-        language === 'te'
+        wiped
+          ? language === 'te'
+            ? 'అనుమానాస్పద లింక్ నిరోధించబడింది. భద్రత కోసం స్థానిక వ్యక్తిగత సమాచారం తొలగించబడింది.'
+            : 'Tampered link blocked. Local personal information has been cleared for security.'
+          : language === 'te'
           ? 'చెల్లని ఇన్వాయిస్ లింక్ ఫార్మాట్.'
           : 'Invalid invoice link format.'
       );
@@ -558,33 +563,32 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
 
   return (
     <div className="relative min-h-screen bg-[#F6F1EA] py-5 px-3 sm:px-4 overflow-x-hidden">
-      {/* Centered Middle App Logo Watermark */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
-      >
-        <img
-          src={portalWatermark}
-          alt=""
-          referrerPolicy="no-referrer"
-          className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
-        />
-      </div>
+      {/* Centered Animated First-Logo Watermark */}
+      <AnimatedLogoBackdrop
+        src={portalWatermark}
+        intensity="invoice"
+        className="no-print fixed inset-0 z-[25]"
+      />
 
       <div className="relative z-10 max-w-2xl mx-auto space-y-3.5">
-        <div className="no-print flex flex-col sm:flex-row items-center justify-between gap-2 bg-white px-3.5 py-2.5 rounded-2xl border border-[#E5DDD3] shadow-sm">
-          <div className="flex items-center justify-center gap-2 min-w-0">
+        <div className="no-print flex flex-col gap-2.5 bg-white px-4 py-3 rounded-2xl border border-[#E5DDD3] shadow-sm">
+          <div className="flex items-center justify-center sm:justify-start gap-2.5 w-full min-w-0">
             <img
               src={portalLogo}
               alt={displayBizName}
               referrerPolicy="no-referrer"
-              className="w-9 h-9 rounded-full object-contain bg-white p-0.5 border border-[#DFBE7D] shadow-xs shrink-0"
+              className="w-10 h-10 rounded-full object-cover bg-white p-0.5 border-[1.5px] border-[#DFBE7D] shadow-xs shrink-0"
             />
-            <span className="text-xs font-bold text-[#0A2240] truncate">
-              {displayBizName}
-            </span>
+            <div className="min-w-0 flex-1 text-left">
+              <span className="block font-display text-[13px] sm:text-sm font-extrabold tracking-tight text-[#0A2240] leading-snug break-words">
+                {displayBizName}
+              </span>
+              <span className="block text-[10px] font-semibold uppercase tracking-[0.14em] text-[#9A6E22]">
+                {tr(language, 'Official Digital Bill', 'అధికారిక డిజిటల్ బిల్')}
+              </span>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-1.5 pt-1 border-t border-[#F0E9DF]">
             <button
               type="button"
               onClick={togglePortalLanguage}
@@ -594,6 +598,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
               {language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}
             </button>
             <button
+              type="button"
               onClick={handleSharePaymentLink}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-[#F6F1EA] text-[#0A2240] text-xs font-semibold hover:bg-[#EFE8DF]"
             >
@@ -601,6 +606,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
               {copiedLink ? tr(language, 'Copied', 'కాపీ అయింది') : tr(language, 'Share Link', 'లింక్ షేర్')}
             </button>
             <button
+              type="button"
               onClick={handleShareWhatsAppImage}
               disabled={sharingImage}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
@@ -611,6 +617,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
                 : tr(language, 'WhatsApp Image', 'వాట్సాప్ బిల్ చిత్రం')}
             </button>
             <button
+              type="button"
               onClick={() => window.print()}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-white text-[#0A2240] text-xs font-semibold hover:bg-[#F6F1EA]"
             >
@@ -618,6 +625,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
               {tr(language, 'Print', 'ప్రింట్')}
             </button>
             <button
+              type="button"
               onClick={handleDownloadPdf}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#13325B]"
             >
@@ -628,34 +636,67 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
         </div>
 
         <div className="print-only-container bg-white rounded-2xl border border-[#E5DDD3] shadow-sm overflow-hidden">
-          <div className="bg-[#0A2240] text-white p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
+          <div className="bg-gradient-to-br from-[#0A2240] via-[#0F2D54] to-[#081A33] text-white p-5 sm:p-6 space-y-4">
+            <div className="flex items-start gap-3.5">
               {portalLogo && (
                 <img
                   src={portalLogo}
                   alt={displayBizName}
                   referrerPolicy="no-referrer"
-                  className="w-14 h-14 rounded-full object-contain bg-white p-1 border-2 border-[#E6C068] shadow-[0_0_16px_rgba(230,192,104,0.35)] shrink-0"
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover bg-white p-0.5 border-2 border-[#E6C068] shadow-[0_0_20px_rgba(230,192,104,0.38)] shrink-0"
                 />
               )}
-              <div>
-                <h1 className="text-base font-bold">{displayBizName}</h1>
-                <p className="text-xs text-slate-300 mt-0.5">
-                  {invoice.businessPhone ? `${tr(language, 'Ph:', 'ఫోన్:')} ${invoice.businessPhone}` : ''}
-                </p>
-                {displayBizAddress && <p className="text-xs text-slate-300">{displayBizAddress}</p>}
+              <div className="min-w-0 flex-1">
+                <h1 className="font-display text-base sm:text-xl font-extrabold tracking-tight leading-snug bg-gradient-to-r from-[#FFFDF7] via-[#F7DF9D] to-[#FFFDF7] bg-clip-text text-transparent break-words">
+                  {displayBizName}
+                </h1>
+                <div className="h-[1.5px] w-16 bg-gradient-to-r from-[#E6C068] to-transparent my-1.5" />
+                {invoice.businessPhone && (
+                  <p className="text-xs font-semibold text-amber-200/95">
+                    {tr(language, 'Ph:', 'ఫోన్:')} {invoice.businessPhone}
+                  </p>
+                )}
+                {displayBizAddress && (
+                  <p className="text-[11px] sm:text-xs text-slate-300 mt-0.5 leading-relaxed">{displayBizAddress}</p>
+                )}
               </div>
             </div>
-            <div className="text-right">
-              <div className="text-xs text-sky-300 font-semibold uppercase">
-                {tr(language, 'Bill / Invoice', 'బిల్ / ఇన్వాయిస్')}
-              </div>
-              <div className="font-mono text-lg font-bold">{invoice.invoiceNumber}</div>
-              {invoice.issuedAtIso && (
-                <div className="text-xs text-slate-300">
-                  {formatAppDate(new Date(invoice.issuedAtIso), language)}
+
+            {/* Clearly Visible Bill Number & Grand Total Strip */}
+            <div className="pt-3.5 border-t border-white/15 flex items-end justify-between gap-4">
+              <div>
+                <div className="text-[10px] text-sky-300 font-bold uppercase tracking-[0.14em]">
+                  {tr(language, 'Bill / Invoice', 'బిల్ / ఇన్వాయిస్')}
                 </div>
-              )}
+                <div className="font-mono text-base sm:text-lg font-extrabold text-white mt-0.5">
+                  {invoice.invoiceNumber}
+                </div>
+                {invoice.issuedAtIso && (
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    {formatAppDate(new Date(invoice.issuedAtIso), language)}
+                  </div>
+                )}
+              </div>
+
+              <div className="text-right">
+                <div className="text-[10px] text-amber-200/90 font-bold uppercase tracking-[0.14em]">
+                  {tr(language, 'Bill Total', 'మొత్తం బిల్')}
+                </div>
+                <div className="font-mono text-2xl sm:text-3xl font-extrabold tabular-nums text-[#F8DC91] leading-tight mt-0.5">
+                  {formatCurrency(invoice.grandTotal)}
+                </div>
+                <div className="text-[11px] font-semibold mt-0.5 text-slate-200">
+                  {isDue ? (
+                    <span className="text-amber-300">
+                      {tr(language, 'Due:', 'బాకీ:')} {formatCurrency(invoice.pendingBalance || 0)}
+                    </span>
+                  ) : (
+                    <span className="text-emerald-300">
+                      {tr(language, 'Paid in Full', 'పూర్తిగా చెల్లించబడింది')}
+                    </span>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -893,23 +934,8 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
           </div>
         </div>
 
-        {/* Customer AI Item Counter (Count-Only Mode, Enabled by Business Owner) */}
-        {invoice.enableCustomerItemCounter !== false && (
-          <div className="no-print">
-            <ProductItemCounter
-              mode="customer"
-              language={language}
-              publicInvoiceToken={invoice.token}
-            />
-          </div>
-        )}
-
-        <footer className="text-center text-xs text-[#6D665E] pt-1 pb-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1">
+        <footer className="text-center text-xs text-[#6D665E] pt-1 pb-3">
           <span>{getCopyrightNoticeLocalized(invoice.businessName, language)}</span>
-          <span aria-hidden="true" className="text-[#B8AEA2]">
-            ·
-          </span>
-          <LegalFooterLinks language={language} businessName={invoice.businessName} />
         </footer>
       </div>
     </div>

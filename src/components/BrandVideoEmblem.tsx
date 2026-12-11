@@ -11,8 +11,9 @@ interface BrandVideoEmblemProps {
 }
 
 /**
- * Reliable, zero-error looping brand video emblem with automatic silent-play
- * handling for mobile/desktop browsers and graceful fallback to the static logo.
+ * Reliable, zero-error looping brand video emblem with instant static logo
+ * rendering (zero black-frame flash on iOS/Android/offline) and smooth fade-in
+ * once the looping brand video starts playing.
  */
 export const BrandVideoEmblem: React.FC<BrandVideoEmblemProps> = ({
   src = DEFAULT_BRAND_VIDEO_URL,
@@ -24,9 +25,11 @@ export const BrandVideoEmblem: React.FC<BrandVideoEmblemProps> = ({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [failed, setFailed] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
 
   useEffect(() => {
     setFailed(false);
+    setVideoReady(false);
   }, [src]);
 
   useEffect(() => {
@@ -42,7 +45,7 @@ export const BrandVideoEmblem: React.FC<BrandVideoEmblemProps> = ({
         const playPromise = video.play();
         if (playPromise && typeof playPromise.catch === 'function') {
           playPromise.catch(() => {
-            // Silently ignore autoplay restrictions (e.g. Low Power Mode); poster remains visible
+            // Silently ignore autoplay restrictions (e.g. iOS Low Power Mode); crisp logo remains visible
           });
         }
       } catch {
@@ -76,21 +79,32 @@ export const BrandVideoEmblem: React.FC<BrandVideoEmblemProps> = ({
   }
 
   return (
-    <video
-      ref={videoRef}
-      src={src}
-      poster={fallbackImageSrc}
-      autoPlay
-      muted
-      loop
-      playsInline
-      preload="auto"
-      disablePictureInPicture
-      controlsList="nodownload noplaybackrate noremoteplayback"
-      aria-label={decorative ? undefined : alt}
-      aria-hidden={decorative ? true : undefined}
-      onError={() => setFailed(true)}
-      className={className}
-    />
+    <div className="relative w-full h-full overflow-hidden">
+      {/* Instant official app logo underneath so loading never flashes black on Android/iOS */}
+      <img
+        src={fallbackImageSrc}
+        alt={decorative ? '' : alt}
+        aria-hidden={decorative ? true : undefined}
+        referrerPolicy="no-referrer"
+        className={`absolute inset-0 ${imageClassName || 'w-full h-full object-contain bg-white p-2'}`}
+      />
+      <video
+        ref={videoRef}
+        src={src}
+        autoPlay
+        muted
+        loop
+        playsInline
+        preload="auto"
+        disablePictureInPicture
+        controlsList="nodownload noplaybackrate noremoteplayback"
+        aria-label={decorative ? undefined : alt}
+        aria-hidden={decorative ? true : undefined}
+        onPlaying={() => setVideoReady(true)}
+        onCanPlay={() => setVideoReady(true)}
+        onError={() => setFailed(true)}
+        className={`relative z-10 transition-opacity duration-300 ${videoReady ? 'opacity-100' : 'opacity-0'} ${className}`}
+      />
+    </div>
   );
 };

@@ -44,13 +44,23 @@ service cloud.firestore {
     }
 
     function isBootAdmin() {
-      return isVerifiedUser() &&
+      return (
+        isVerifiedUser() &&
         'email' in request.auth.token &&
         request.auth.token.email is string &&
         request.auth.token.email.lower() in [
           'armuripradeepkumar@gmail.com',
           'armuruprasad@gmail.com'
-        ];
+        ]
+      ) || (
+        isAdminProvisionedPasswordMember() &&
+        'email' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email is string &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email.lower() in [
+          'armuripradeepkumar@gmail.com',
+          'armuruprasad@gmail.com'
+        ]
+      );
     }
 
     function isAdmin() {
@@ -424,16 +434,16 @@ service cloud.firestore {
         hasValidAuthorizedEmails(data) &&
         isValidId(data.billId) &&
         data.billNumber is string && data.billNumber.size() >= 1 && data.billNumber.size() <= 40 &&
-        (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
+        (!('customerId' in data) || data.customerId == null || (data.customerId is string && data.customerId.size() <= 128)) &&
         data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 160 &&
         data.amount is number && data.amount > 0 &&
         data.method in ['Cash', 'UPI', 'Bank Transfer', 'Other'] &&
-        (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 120)) &&
+        (!('referenceId' in data) || data.referenceId == null || (data.referenceId is string && data.referenceId.size() <= 120)) &&
         data.status in ['completed', 'pending', 'refunded'] &&
         data.type in ['payment', 'refund'] &&
         data.recordedByUid is string && data.recordedByUid.size() <= 128 &&
-        (!('recordedByName' in data) || (data.recordedByName is string && data.recordedByName.size() <= 120)) &&
-        (!('notes' in data) || (data.notes is string && data.notes.size() <= 300)) &&
+        (!('recordedByName' in data) || data.recordedByName == null || (data.recordedByName is string && data.recordedByName.size() <= 120)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 300)) &&
         data.createdAt is timestamp;
     }
 
@@ -739,6 +749,18 @@ service cloud.firestore {
         (!('publicLinkRevoked' in data) || data.publicLinkRevoked == null || data.publicLinkRevoked is bool) &&
         (!('billStatus' in data) || data.billStatus in ['active', 'cancelled', 'refunded']) &&
         (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'partial', 'pending', 'cancelled', 'refunded']) &&
+        (!('paymentMethod' in data) || data.paymentMethod in ['Cash', 'UPI', 'Bank Transfer', 'Other', 'Unpaid']) &&
+        (!('amountPaid' in data) || (data.amountPaid is number && data.amountPaid >= 0)) &&
+        (!('pendingBalance' in data) || (data.pendingBalance is number && data.pendingBalance >= 0)) &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 600)) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidBillPaymentUpdate(data) {
+      return data.amountPaid is number && data.amountPaid >= 0 &&
+        data.pendingBalance is number && data.pendingBalance >= 0 &&
+        data.paymentMethod in ['Cash', 'UPI', 'Bank Transfer', 'Other', 'Unpaid'] &&
+        data.paymentStatus in ['paid', 'partial', 'pending', 'cancelled', 'refunded'] &&
         (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 600)) &&
         data.updatedAt == request.time;
     }
@@ -755,6 +777,29 @@ service cloud.firestore {
 
     function isValidInvoiceRevokeUpdate(data) {
       return data.revoked is bool &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidInvoiceStatusUpdate(data) {
+      return (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'partial', 'pending', 'cancelled', 'refunded']) &&
+        (!('revoked' in data) || data.revoked is bool) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidPublicInvoiceStatusUpdate(data) {
+      return (!('amountPaid' in data) || data.amountPaid == null || (data.amountPaid is number && data.amountPaid >= 0)) &&
+        (!('pendingBalance' in data) || data.pendingBalance == null || (data.pendingBalance is number && data.pendingBalance >= 0)) &&
+        (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() <= 40)) &&
+        (!('paymentStatus' in data) || data.paymentStatus in ['paid', 'partial', 'pending', 'cancelled', 'refunded']) &&
+        (!('revoked' in data) || data.revoked is bool) &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidCustomerBalanceUpdate(data) {
+      return (!('totalPurchases' in data) || (data.totalPurchases is number && data.totalPurchases >= 0)) &&
+        (!('outstandingBalance' in data) || (data.outstandingBalance is number && data.outstandingBalance >= 0)) &&
+        (!('billCount' in data) || data.billCount == null || (data.billCount is number && data.billCount >= 0)) &&
+        (!('lastPurchaseAt' in data) || data.lastPurchaseAt == null || data.lastPurchaseAt is timestamp) &&
         data.updatedAt == request.time;
     }
 
@@ -978,30 +1023,46 @@ service cloud.firestore {
     }
 
     match /customers/{customerId} {
-      allow get: if isValidId(customerId) && (isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId));
+      allow get: if isValidId(customerId) && (
+        isBootAdmin() ||
+        (resource == null && isAuthorizedSessionUser()) ||
+        (resource != null && (isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId)))
+      );
       allow list: if isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId);
       allow create: if isValidId(customerId) &&
         isValidCustomer(incoming()) &&
         isBusinessMember(incoming().businessId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(customerId) &&
-        isValidCustomer(incoming()) &&
-        isBusinessMember(existing().businessId) &&
-        incoming().id == existing().id &&
-        incoming().businessId == existing().businessId &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+      allow update: if isValidId(customerId) && (
         (
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'address', 'totalPurchases', 'outstandingBalance', 'billCount', 'lastPurchaseAt', 'updatedAt']) ||
-          isBusinessAdmin(existing().businessId)
-        );
+          isBusinessMember(existing().businessId) &&
+          isValidCustomerBalanceUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['totalPurchases', 'outstandingBalance', 'billCount', 'lastPurchaseAt', 'updatedAt'])
+        ) ||
+        (
+          isValidCustomer(incoming()) &&
+          isBusinessMember(existing().businessId) &&
+          incoming().id == existing().id &&
+          incoming().businessId == existing().businessId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'mobile', 'email', 'address', 'totalPurchases', 'outstandingBalance', 'billCount', 'lastPurchaseAt', 'updatedAt']) ||
+            isBusinessAdmin(existing().businessId)
+          )
+        )
+      );
       allow delete: if isValidId(customerId) && isBusinessAdmin(existing().businessId);
     }
 
     match /bills/{billId} {
-      allow get: if isValidId(billId) && (isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId));
+      allow get: if isValidId(billId) && (
+        isBootAdmin() ||
+        (resource == null && isAuthorizedSessionUser()) ||
+        (resource != null && (isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId)))
+      );
       allow list: if isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId);
       allow create: if isValidId(billId) &&
         isValidBill(incoming()) &&
@@ -1015,7 +1076,15 @@ service cloud.firestore {
           isValidBillAdminLifecycleUpdate(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'isDeleted', 'deletedAt', 'deletedAtMs', 'deleteExpiresAtMs', 'deletedByUid', 'deletedByName',
-            'publicLinkRevoked', 'billStatus', 'paymentStatus', 'notes', 'updatedAt'
+            'publicLinkRevoked', 'billStatus', 'paymentStatus', 'paymentMethod', 'amountPaid', 'pendingBalance', 'notes', 'updatedAt'
+          ])
+        ) ||
+        (
+          isBusinessMember(existing().businessId) &&
+          (isBusinessAdmin(existing().businessId) || existing().billStatus == 'active') &&
+          isValidBillPaymentUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'amountPaid', 'pendingBalance', 'paymentMethod', 'paymentStatus', 'notes', 'updatedAt'
           ])
         ) ||
         (
@@ -1120,11 +1189,15 @@ service cloud.firestore {
         incoming().businessId == existing().businessId &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes']);
-      allow delete: if false;
+      allow delete: if isValidId(paymentId) && isBootAdmin();
     }
 
     match /invoices/{invoiceId} {
-      allow get: if isValidId(invoiceId) && (isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId));
+      allow get: if isValidId(invoiceId) && (
+        isBootAdmin() ||
+        (resource == null && isAuthorizedSessionUser()) ||
+        (resource != null && (isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId)))
+      );
       allow list: if isDocAuthorized(existing()) || isSameBusinessActiveUser(existing().businessId);
       allow create: if isValidId(invoiceId) &&
         isValidInvoice(incoming()) &&
@@ -1140,6 +1213,11 @@ service cloud.firestore {
           isBusinessAdmin(existing().businessId) &&
           isValidInvoiceRevokeUpdate(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'updatedAt'])
+        ) ||
+        (
+          isBusinessMember(existing().businessId) &&
+          isValidInvoiceStatusUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['paymentStatus', 'revoked', 'updatedAt'])
         ) ||
         (
           isValidInvoice(incoming()) &&
@@ -1163,9 +1241,13 @@ service cloud.firestore {
 
     match /publicInvoices/{token} {
       allow get: if isValidId(token) && (
-        existing().revoked == false ||
         isBootAdmin() ||
-        isBusinessAdmin(existing().businessId)
+        (resource == null && isAuthorizedSessionUser()) ||
+        (resource != null && (
+          existing().revoked == false ||
+          isBusinessAdmin(existing().businessId) ||
+          isBusinessMember(existing().businessId)
+        ))
       );
       allow list: if false;
       allow create: if isValidId(token) &&
@@ -1179,6 +1261,11 @@ service cloud.firestore {
           isBusinessAdmin(existing().businessId) &&
           isValidInvoiceRevokeUpdate(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['revoked', 'updatedAt'])
+        ) ||
+        (
+          isBusinessMember(existing().businessId) &&
+          isValidPublicInvoiceStatusUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['amountPaid', 'pendingBalance', 'paymentMethod', 'paymentStatus', 'revoked', 'updatedAt'])
         ) ||
         (
           isValidPublicInvoice(incoming()) &&

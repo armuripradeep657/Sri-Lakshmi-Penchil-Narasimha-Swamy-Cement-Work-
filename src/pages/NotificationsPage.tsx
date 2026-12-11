@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowRight,
   Bell,
+  BellOff,
+  BellRing,
   Boxes,
   Check,
   CheckCheck,
@@ -12,6 +14,7 @@ import {
   MessageSquare,
   Pencil,
   ShieldAlert,
+  Smartphone,
   Trash2,
   UserCheck,
   XCircle,
@@ -21,6 +24,15 @@ import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
 import { formatAppDate, tr, translateStatus, translateSystemText } from '../lib/i18n';
+import {
+  getMobileNotificationStatus,
+  isIosSafariNotStandalone,
+  isMobileNotificationMuted,
+  MobileNotificationPermissionState,
+  requestMobileNotificationPermission,
+  sendTestMobileNotification,
+  setMobileNotificationMuted,
+} from '../lib/mobileNotifications';
 import { ApprovalRequest, NavPageId, NotificationItem } from '../types/billing';
 
 export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void }> = ({ onNavigate }) => {
@@ -40,6 +52,77 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [clearingSeen, setClearingSeen] = useState(false);
   const [reviewMsg, setReviewMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [mobilePerm, setMobilePerm] = useState<MobileNotificationPermissionState>(() =>
+    getMobileNotificationStatus()
+  );
+  const [mobileMuted, setMobileMuted] = useState<boolean>(() => isMobileNotificationMuted());
+  const [mobileNotifBusy, setMobileNotifBusy] = useState(false);
+  const iosNeedsInstall = useMemo(() => isIosSafariNotStandalone(), []);
+
+  const handleEnableMobileNotifications = async () => {
+    setMobileNotifBusy(true);
+    setReviewMsg(null);
+    try {
+      const next = await requestMobileNotificationPermission(language);
+      setMobilePerm(next);
+      setMobileMuted(isMobileNotificationMuted());
+      if (next === 'granted') {
+        setReviewMsg({
+          type: 'ok',
+          text: tr(
+            language,
+            'Direct mobile notifications are now active on this device.',
+            'ఈ మొబైల్‌లో డైరెక్ట్ నోటిఫికేషన్లు ఇప్పుడు ఆన్ అయ్యాయి.'
+          ),
+        });
+      } else if (next === 'denied') {
+        setReviewMsg({
+          type: 'err',
+          text: tr(
+            language,
+            'Notifications are blocked in browser settings. Allow Notifications for this site in Chrome/Safari settings.',
+            'బ్రౌజర్ సెట్టింగ్స్‌లో నోటిఫికేషన్లు బ్లాక్ అయ్యాయి. Chrome/Safari సైట్ సెట్టింగ్స్‌లో అనుమతించండి.'
+          ),
+        });
+      }
+    } finally {
+      setMobileNotifBusy(false);
+    }
+  };
+
+  const handleSendTestMobileAlert = async () => {
+    setMobileNotifBusy(true);
+    try {
+      const ok = await sendTestMobileNotification(language);
+      setReviewMsg(
+        ok
+          ? {
+              type: 'ok',
+              text: tr(
+                language,
+                'Test alert sent directly to your device notification bar.',
+                'టెస్ట్ అలర్ట్ నేరుగా మీ మొబైల్ నోటిఫికేషన్ బార్‌కు పంపబడింది.'
+              ),
+            }
+          : {
+              type: 'err',
+              text: tr(
+                language,
+                'Could not display device notification. Check device Do Not Disturb or site permissions.',
+                'మొబైల్ నోటిఫికేషన్ చూపడం సాధ్యం కాలేదు. పరికర నోటిఫికేషన్ అనుమతులను తనిఖీ చేయండి.'
+              ),
+            }
+      );
+    } finally {
+      setMobileNotifBusy(false);
+    }
+  };
+
+  const handleToggleMobileMute = () => {
+    const next = !mobileMuted;
+    setMobileNotificationMuted(next);
+    setMobileMuted(next);
+  };
 
   const pendingApprovals = useMemo(
     () => (isAdmin ? approvalRequests.filter((r) => r.status === 'pending') : []),
@@ -201,6 +284,93 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
 
   return (
     <div className="space-y-4">
+      {/* Direct Mobile Device Notifications Control Strip */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3.5 sm:p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              mobilePerm === 'granted' && !mobileMuted
+                ? 'bg-[#E7F6EC] dark:bg-emerald-950/50 border-[#C5E8D1] dark:border-emerald-900/60 text-[#15803D] dark:text-emerald-400'
+                : 'bg-[#FDF3DF] dark:bg-amber-950/50 border-[#F0D9B5] dark:border-amber-900/60 text-[#9A4307] dark:text-amber-400'
+            }`}
+          >
+            <Smartphone className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-bold text-[#0A2240] dark:text-white flex flex-wrap items-center gap-2">
+              <span>{tr(language, 'Direct Mobile Notifications', 'డైరెక్ట్ మొబైల్ నోటిఫికేషన్లు')}</span>
+              <span
+                className={`text-[11px] font-semibold ${
+                  mobilePerm === 'granted' && !mobileMuted
+                    ? 'text-[#15803D] dark:text-emerald-400'
+                    : mobilePerm === 'denied'
+                    ? 'text-[#C23B2B] dark:text-rose-400'
+                    : 'text-[#9A4307] dark:text-amber-400'
+                }`}
+              >
+                ·{' '}
+                {mobilePerm === 'granted'
+                  ? mobileMuted
+                    ? tr(language, 'Paused (Security Alerts Always On)', 'పాజ్‌లో ఉంది (భద్రతా అలర్ట్‌లు ఎప్పుడూ ఆన్)')
+                    : tr(language, 'Active on This Device', 'ఈ మొబైల్‌లో యాక్టివ్')
+                  : mobilePerm === 'denied'
+                  ? tr(language, 'Blocked in Browser', 'బ్రౌజర్‌లో బ్లాక్ అయింది')
+                  : iosNeedsInstall
+                  ? tr(language, 'Add to Home Screen on iPhone/iPad', 'iPhoneలో హోమ్ స్క్రీన్‌కు జోడించండి')
+                  : tr(language, 'Not Enabled Yet', 'ఇంకా ఆన్ చేయలేదు')}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#6D665E] dark:text-slate-400 mt-0.5 leading-snug">
+              {iosNeedsInstall
+                ? tr(
+                    language,
+                    'On iPhone/iPad, tap Share → Add to Home Screen first, then open the installed app to receive direct mobile notifications.',
+                    'iPhone/iPadలో ముందుగా Share → Add to Home Screen చేసి, ఇన్‌స్టాల్ చేసిన యాప్‌లో నోటిఫికేషన్లు ఆన్ చేయండి.'
+                  )
+                : tr(
+                    language,
+                    'Receive new bills, payments, approvals, and critical security alerts straight in your phone notification tray.',
+                    'కొత్త బిల్లులు, చెల్లింపులు, ఆమోదాలు మరియు భద్రతా హెచ్చరికలు నేరుగా మీ ఫోన్ నోటిఫికేషన్ బార్‌లో పొందండి.'
+                  )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {mobilePerm === 'granted' ? (
+            <>
+              <button
+                type="button"
+                disabled={mobileNotifBusy}
+                onClick={() => void handleSendTestMobileAlert()}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs font-semibold transition disabled:opacity-50"
+              >
+                <BellRing className="w-3.5 h-3.5 text-amber-300" />
+                {tr(language, 'Send Test Alert', 'టెస్ట్ అలర్ట్ పంపు')}
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleMobileMute}
+                className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 hover:bg-[#F3EDE5] text-xs font-semibold text-[#0A2240] dark:text-slate-200 transition"
+              >
+                {mobileMuted ? <Bell className="w-3.5 h-3.5 text-[#15803D]" /> : <BellOff className="w-3.5 h-3.5 text-[#6D665E]" />}
+                {mobileMuted ? tr(language, 'Resume', 'మళ్లీ ఆన్') : tr(language, 'Pause', 'పాజ్')}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={mobileNotifBusy || mobilePerm === 'unsupported'}
+              onClick={() => void handleEnableMobileNotifications()}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs font-bold shadow-xs transition disabled:opacity-50"
+            >
+              <BellRing className="w-4 h-4 text-amber-300" />
+              {tr(language, 'Enable Mobile Notifications', 'మొబైల్ నోటిఫికేషన్లు ఆన్ చేయి')}
+            </button>
+          )}
+        </div>
+      </div>
+
       {/* Clean Responsive Header Bar */}
       <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3 sm:p-4 shadow-xs space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

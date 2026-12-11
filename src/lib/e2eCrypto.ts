@@ -10,6 +10,21 @@ const E2E_PBKDF2_ITERATIONS = 120_000;
 
 let cachedAesKeyPromise: Promise<CryptoKey> | null = null;
 
+/**
+ * Immediately clears the in-memory derived AES-256-GCM key cache and removes the local vault seed.
+ * Called during emergency intrusion self-defense purge.
+ */
+export function resetE2EVaultCache(): void {
+  cachedAesKeyPromise = null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(VAULT_SEED_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }

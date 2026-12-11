@@ -1,8 +1,18 @@
 import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import './hooks/usePWAInstall';
+import {
+  enforceHttpsTransport,
+  inspectCurrentUrlForTampering,
+  installRuntimeTamperMonitor,
+} from './lib/securityGuard';
 import App from './App.tsx';
 import './index.css';
+
+// 1. Enforce HTTPS on public domains and inspect incoming URL/link for hacking/tampering before mount
+enforceHttpsTransport();
+inspectCurrentUrlForTampering();
+installRuntimeTamperMonitor();
 
 if ('serviceWorker' in navigator) {
   try {

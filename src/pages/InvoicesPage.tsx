@@ -1,11 +1,24 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Download, ExternalLink, Eye, Link2Off, Link2, ScanBarcode, Search } from 'lucide-react';
+import {
+  CheckCircle2,
+  Clock3,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  FileText,
+  Link2Off,
+  Link2,
+  ScanBarcode,
+  Search,
+} from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency, generateA4InvoicePdf } from '../lib/upiAndExport';
 import { Bill } from '../types/billing';
 import { PostBillActionsModal } from '../components/InvoiceViews';
+import { AnimatedNumber, MotionCard } from '../components/MotionPrimitives';
 import { ScannerModal } from '../components/ScannerModal';
 import { getBillVerificationBarcode } from '../lib/barcodeAndBillImage';
 import { formatAppDate, tr, translateCustomerName } from '../lib/i18n';
@@ -17,6 +30,27 @@ export const InvoicesPage: React.FC = () => {
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const invoiceSummary = useMemo(() => {
+    const activeBills = bills.filter((b) => b.billStatus === 'active');
+    const totalBilled = activeBills.reduce((sum, b) => sum + Number(b.grandTotal || 0), 0);
+    const totalCollected = activeBills.reduce((sum, b) => sum + Number(b.amountPaid || 0), 0);
+    const totalPending = activeBills.reduce((sum, b) => sum + Number(b.pendingBalance || 0), 0);
+    const paidCount = activeBills.filter((b) => b.paymentStatus === 'paid').length;
+    const pendingCount = activeBills.filter((b) => Number(b.pendingBalance || 0) > 0).length;
+    const activeLinks = bills.filter((b) => !b.publicLinkRevoked).length;
+    const revokedLinks = bills.length - activeLinks;
+    return {
+      activeCount: activeBills.length,
+      totalBilled,
+      totalCollected,
+      totalPending,
+      paidCount,
+      pendingCount,
+      activeLinks,
+      revokedLinks,
+    };
+  }, [bills]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -57,7 +91,83 @@ export const InvoicesPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-4 animate-slp-in">
+    <div className="space-y-4">
+      {/* Invoice Summary Cards with Staggered Entry & Hover Lift */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <MotionCard
+          delay={0}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-4 shadow-sm slp-card-lift"
+        >
+          <div className="text-xs font-medium text-[#6D665E] dark:text-slate-400 flex items-center gap-1.5">
+            <FileText className="w-3.5 h-3.5 text-[#0A2240] dark:text-sky-400" />
+            {tr(language, 'Total Invoiced', 'మొత్తం ఇన్వాయిస్‌లు')}
+          </div>
+          <div className="text-lg sm:text-xl font-display font-bold tabular-nums text-[#0A2240] dark:text-white mt-1">
+            <AnimatedNumber value={invoiceSummary.totalBilled} format={(n) => formatCurrency(n)} />
+          </div>
+          <div className="text-[11px] text-[#8A8279] dark:text-slate-400 mt-0.5">
+            {language === 'te'
+              ? `${invoiceSummary.activeCount} యాక్టివ్ ఇన్వాయిస్‌లు`
+              : `${invoiceSummary.activeCount} active invoices`}
+          </div>
+        </MotionCard>
+
+        <MotionCard
+          delay={0.05}
+          glowTone="emerald"
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#C5E8D1] dark:border-emerald-900/60 p-4 shadow-sm slp-card-lift"
+        >
+          <div className="text-xs font-medium text-[#6D665E] dark:text-slate-400 flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-[#15803D] dark:text-emerald-400" />
+            {tr(language, 'Collected', 'వసూలైనది')}
+          </div>
+          <div className="text-lg sm:text-xl font-display font-bold tabular-nums text-[#15803D] dark:text-emerald-400 mt-1">
+            <AnimatedNumber value={invoiceSummary.totalCollected} format={(n) => formatCurrency(n)} />
+          </div>
+          <div className="text-[11px] text-[#8A8279] dark:text-slate-400 mt-0.5">
+            {language === 'te'
+              ? `${invoiceSummary.paidCount} పూర్తిగా చెల్లించినవి`
+              : `${invoiceSummary.paidCount} paid in full`}
+          </div>
+        </MotionCard>
+
+        <MotionCard
+          delay={0.1}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#F0D9B5] dark:border-amber-900/60 p-4 shadow-sm slp-card-lift"
+        >
+          <div className="text-xs font-medium text-[#6D665E] dark:text-slate-400 flex items-center gap-1.5">
+            <Clock3 className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            {tr(language, 'Pending Balance', 'రావాల్సిన బాకీ')}
+          </div>
+          <div className="text-lg sm:text-xl font-display font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
+            <AnimatedNumber value={invoiceSummary.totalPending} format={(n) => formatCurrency(n)} />
+          </div>
+          <div className="text-[11px] text-[#8A8279] dark:text-slate-400 mt-0.5">
+            {language === 'te'
+              ? `${invoiceSummary.pendingCount} బాకీ ఇన్వాయిస్‌లు`
+              : `${invoiceSummary.pendingCount} unpaid invoices`}
+          </div>
+        </MotionCard>
+
+        <MotionCard
+          delay={0.15}
+          className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-4 shadow-sm slp-card-lift"
+        >
+          <div className="text-xs font-medium text-[#6D665E] dark:text-slate-400 flex items-center gap-1.5">
+            <Link2 className="w-3.5 h-3.5 text-[#9A4307] dark:text-amber-400" />
+            {tr(language, 'Active Portal Links', 'యాక్టివ్ పోర్టల్ లింక్‌లు')}
+          </div>
+          <div className="text-lg sm:text-xl font-display font-bold tabular-nums text-[#0A2240] dark:text-white mt-1">
+            <AnimatedNumber value={invoiceSummary.activeLinks} />
+          </div>
+          <div className="text-[11px] text-[#8A8279] dark:text-slate-400 mt-0.5">
+            {language === 'te'
+              ? `${invoiceSummary.revokedLinks} రద్దు చేయబడినవి`
+              : `${invoiceSummary.revokedLinks} revoked`}
+          </div>
+        </MotionCard>
+      </div>
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-4 h-4 text-[#8A8279] absolute left-3 top-1/2 -translate-y-1/2" />
