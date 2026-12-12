@@ -44,28 +44,26 @@ service cloud.firestore {
     }
 
     function isBootAdmin() {
-      return (
-        isVerifiedUser() &&
+      return isSignedIn() &&
         'email' in request.auth.token &&
         request.auth.token.email is string &&
         request.auth.token.email.lower() in [
           'armuripradeepkumar@gmail.com',
           'armuruprasad@gmail.com'
-        ]
-      ) || (
-        isAdminProvisionedPasswordMember() &&
-        'email' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email is string &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.email.lower() in [
-          'armuripradeepkumar@gmail.com',
-          'armuruprasad@gmail.com'
-        ]
-      );
+        ] && (
+          isVerifiedUser() ||
+          (
+            request.auth.token.firebase.sign_in_provider == 'password' &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+          )
+        );
     }
 
     function isAdmin() {
       return isBootAdmin() || (
-        isAuthorizedSessionUser() && (
+        isSignedIn() &&
+        (isVerifiedUser() || request.auth.token.firebase.sign_in_provider == 'password') && (
           exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
           (
             exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
@@ -123,22 +121,22 @@ service cloud.firestore {
     }
 
     function isSameBusinessActiveUser(targetBusinessId) {
-      return isAuthorizedSessionUser() &&
+      return isSignedIn() &&
+        (isVerifiedUser() || request.auth.token.firebase.sign_in_provider == 'password') &&
         isValidId(targetBusinessId) &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.businessId == targetBusinessId;
+        isActiveBusinessUserDoc(get(/databases/$(database)/documents/users/$(request.auth.uid)).data, targetBusinessId);
+    }
+
+    function isActiveBusinessUserDoc(userData, targetBusinessId) {
+      return userData.status == 'active' &&
+        userData.businessId == targetBusinessId;
     }
 
     function isBusinessMember(businessId) {
-      return isBootAdmin() || isBusinessOwner(businessId) || (
-        isValidId(businessId) &&
-        isSignedIn() &&
-        (isVerifiedUser() || request.auth.token.firebase.sign_in_provider == 'password') &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active' &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.businessId == businessId
-      );
+      return isBootAdmin() ||
+        isSameBusinessActiveUser(businessId) ||
+        isBusinessOwner(businessId);
     }
 
     function isBusinessAdmin(businessId) {
@@ -803,6 +801,18 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidBusinessBillNumberUpdate(data) {
+      return data.nextBillNumber is int &&
+        data.nextBillNumber >= 1 &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidProductStockUpdate(data) {
+      return data.stock is number &&
+        data.stock >= -100000 &&
+        data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     // Connection test doc
@@ -819,20 +829,23 @@ service cloud.firestore {
         incoming().ownerUid == request.auth.uid &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(businessId) &&
-        isValidBusiness(incoming()) &&
-        incoming().ownerUid == existing().ownerUid &&
-        incoming().createdAt == existing().createdAt &&
-        incoming().updatedAt == request.time &&
+      allow update: if isValidId(businessId) && (
         (
+          isBusinessMember(businessId) &&
+          isValidBusinessBillNumberUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['nextBillNumber', 'updatedAt']) &&
+          (!('nextBillNumber' in existing()) || existing().nextBillNumber == null || incoming().nextBillNumber >= existing().nextBillNumber)
+        ) || (
+          isValidBusiness(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
           (
-            isBusinessMember(businessId) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['nextBillNumber', 'updatedAt']) &&
-            incoming().nextBillNumber >= existing().nextBillNumber
-          ) ||
-          isBusinessAdmin(businessId) ||
-          (isAdmin() && isDocAuthorized(existing()))
-        );
+            isBusinessAdmin(businessId) ||
+            (isAdmin() && isDocAuthorized(existing()))
+          )
+        )
+      );
       allow delete: if false;
     }
 
@@ -994,6 +1007,11 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(productId) && (
+        (
+          isBusinessMember(existing().businessId) &&
+          isValidProductStockUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+        ) ||
         (
           isBusinessAdmin(existing().businessId) &&
           isValidProductAdminLifecycleUpdate(incoming()) &&

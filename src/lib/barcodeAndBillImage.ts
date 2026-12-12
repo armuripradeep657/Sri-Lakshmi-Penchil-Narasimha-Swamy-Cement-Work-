@@ -486,8 +486,6 @@ export async function generateShareableBillImage(params: {
     ctx.fillStyle = '#475569';
     ctx.font = '13px sans-serif';
     ctx.fillText(tr(language, 'PhonePe · GPay · Paytm · Any UPI', 'ఫోన్‌పే · జీపే · పేటీఎం · ఏదైనా యూపీఐ'), 218, y + 114);
-    ctx.font = '12px monospace';
-    ctx.fillText(upi.upiId.slice(0, 26), 218, y + 140);
   } else {
     ctx.fillStyle = '#ECFDF5';
     ctx.strokeStyle = '#6EE7B7';

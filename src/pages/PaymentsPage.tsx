@@ -14,6 +14,7 @@ import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
 import { AnimatedNumber, MotionCard } from '../components/MotionPrimitives';
 import { ModalPortal } from '../components/ModalPortal';
+import { CashTenderCalculator } from '../components/CashTenderCalculator';
 import {
   formatAppDate,
   tr,
@@ -35,6 +36,7 @@ export const PaymentsPage: React.FC = () => {
   const [selectedBillId, setSelectedBillId] = useState('');
   const [payAmount, setPayAmount] = useState<number>(0);
   const [payMethod, setPayMethod] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Other'>('Cash');
+  const [cashTenderedInput, setCashTenderedInput] = useState('');
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -101,6 +103,7 @@ export const PaymentsPage: React.FC = () => {
       setModalOpen(false);
       setSelectedBillId('');
       setPayAmount(0);
+      setCashTenderedInput('');
       setPayRef('');
       setPayNotes('');
     } catch (err) {
@@ -321,6 +324,7 @@ export const PaymentsPage: React.FC = () => {
                     value={selectedBillId}
                     onChange={(e) => {
                       setSelectedBillId(e.target.value);
+                      setCashTenderedInput('');
                       const matched = pendingBills.find((b) => b.id === e.target.value);
                       if (matched) setPayAmount(matched.pendingBalance);
                     }}
@@ -357,9 +361,11 @@ export const PaymentsPage: React.FC = () => {
                     </label>
                     <select
                       value={payMethod}
-                      onChange={(e) =>
-                        setPayMethod(e.target.value as 'Cash' | 'UPI' | 'Bank Transfer' | 'Other')
-                      }
+                      onChange={(e) => {
+                        const next = e.target.value as 'Cash' | 'UPI' | 'Bank Transfer' | 'Other';
+                        setPayMethod(next);
+                        if (next !== 'Cash') setCashTenderedInput('');
+                      }}
                       className="w-full px-3 py-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950"
                     >
                       <option value="Cash">{translatePaymentMethod('Cash', language)}</option>
@@ -369,6 +375,17 @@ export const PaymentsPage: React.FC = () => {
                     </select>
                   </div>
                 </div>
+
+                {payMethod === 'Cash' && payAmount > 0 && (
+                  <CashTenderCalculator
+                    payableAmount={payAmount}
+                    language={language}
+                    tenderedInput={cashTenderedInput}
+                    onTenderedChange={setCashTenderedInput}
+                    onApplyPartialPaid={(amt) => setPayAmount(amt)}
+                    compact
+                  />
+                )}
 
                 <div>
                   <label className="block font-medium text-[#6D665E] dark:text-slate-300 mb-1">

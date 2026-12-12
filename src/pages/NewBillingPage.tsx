@@ -46,6 +46,7 @@ import { PostBillActionsModal } from '../components/InvoiceViews';
 import { PaperListCameraModal } from '../components/PaperListCameraModal';
 import { ModalPortal } from '../components/ModalPortal';
 import { AnimatedNumber } from '../components/MotionPrimitives';
+import { CashTenderCalculator } from '../components/CashTenderCalculator';
 
 export interface QuickAddBillPayload {
   product: Product;
@@ -271,6 +272,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   const [autoChargeInput, setAutoChargeInput] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [amountPaidInput, setAmountPaidInput] = useState<string>('');
+  const [cashTenderedInput, setCashTenderedInput] = useState<string>('');
   const [paymentReference, setPaymentReference] = useState('');
   const [notes, setNotes] = useState('');
 
@@ -306,7 +308,12 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   const cartItemKeys = useMemo(() => buildCartItemKeys(cart), [cart]);
 
   const prevCartKeysRef = useRef<Set<string>>(new Set(cartItemKeys));
+  const prevCartStatsRef = useRef<{ length: number; units: number }>({
+    length: cart.length,
+    units: cart.reduce((sum, i) => sum + i.quantity, 0),
+  });
   const [newlyAddedKeys, setNewlyAddedKeys] = useState<Set<string>>(() => new Set());
+  const [badgeBounceNonce, setBadgeBounceNonce] = useState(0);
 
   const currentDraftSnapshot = useMemo<PersistedBillingDraft>(
     () => ({
@@ -384,6 +391,10 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
 
     if (cart.length === 0) {
       prevCartKeysRef.current = new Set(buildCartItemKeys(saved.cart));
+      prevCartStatsRef.current = {
+        length: saved.cart.length,
+        units: saved.cart.reduce((sum, i) => sum + i.quantity, 0),
+      };
       setCart(saved.cart);
       setRestoredDraftCount(saved.cart.length);
     }
@@ -464,6 +475,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
     setAutoChargeInput('');
     setPaymentMethod('Cash');
     setAmountPaidInput('');
+    setCashTenderedInput('');
     setPaymentReference('');
     setNotes('');
     setRestoredDraftCount(null);
@@ -661,6 +673,15 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
 
   const totalUnitsInCart = useMemo(() => cart.reduce((sum, i) => sum + i.quantity, 0), [cart]);
 
+  useEffect(() => {
+    const prev = prevCartStatsRef.current;
+    const isAdded = cart.length > prev.length || totalUnitsInCart > prev.units;
+    prevCartStatsRef.current = { length: cart.length, units: totalUnitsInCart };
+    if (isAdded) {
+      setBadgeBounceNonce((n) => n + 1);
+    }
+  }, [cart.length, totalUnitsInCart]);
+
   const resolveCartItemFixedPrice = (item: CartItemInput, prod?: Product): number => {
     if (typeof item.fixedPrice === 'number' && Number.isFinite(item.fixedPrice) && item.fixedPrice >= 0) {
       return item.fixedPrice;
@@ -803,6 +824,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
       setAutoApplicable(false);
       setAutoChargeInput('');
       setAmountPaidInput('');
+      setCashTenderedInput('');
       setPaymentReference('');
       setNotes('');
       setIdempotencyKey(generateSafeId('idem'));
@@ -1218,12 +1240,37 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="relative w-12 h-12 rounded-2xl bg-[#0E4A5C]/90 border border-[#2DD4BF]/40 flex items-center justify-center shrink-0">
-                      <ShoppingBag className="w-5 h-5 text-[#5EEAD4]" />
+                      <motion.div
+                        key={`desktop-bag-${badgeBounceNonce}`}
+                        initial={
+                          prefersReducedMotion || badgeBounceNonce === 0
+                            ? false
+                            : { scale: 0.85, rotate: -10 }
+                        }
+                        animate={{ scale: 1, rotate: 0 }}
+                        transition={{ type: 'spring', stiffness: 520, damping: 12 }}
+                      >
+                        <ShoppingBag className="w-5 h-5 text-[#5EEAD4]" />
+                      </motion.div>
+                      {!prefersReducedMotion && badgeBounceNonce > 0 && (
+                        <motion.span
+                          key={`desktop-badge-ring-${badgeBounceNonce}`}
+                          initial={{ scale: 0.85, opacity: 0.85 }}
+                          animate={{ scale: 1.95, opacity: 0 }}
+                          transition={{ duration: 0.45, ease: 'easeOut' }}
+                          className="pointer-events-none absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] rounded-full border-2 border-[#FBBF24]"
+                          aria-hidden="true"
+                        />
+                      )}
                       <motion.span
-                        key={totalUnitsInCart}
-                        initial={{ scale: 0.65 }}
-                        animate={{ scale: 1 }}
-                        transition={{ type: 'spring', stiffness: 520, damping: 20 }}
+                        key={`desktop-badge-${badgeBounceNonce}`}
+                        initial={
+                          prefersReducedMotion || badgeBounceNonce === 0
+                            ? false
+                            : { scale: 0.35, y: 6, rotate: -14 }
+                        }
+                        animate={{ scale: 1, y: 0, rotate: 0 }}
+                        transition={{ type: 'spring', stiffness: 620, damping: 11, mass: 0.72 }}
                         className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-[#07162B] font-mono text-[11px] font-extrabold flex items-center justify-center shadow"
                       >
                         {cart.length}
@@ -1767,7 +1814,11 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                 </label>
                 <select
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => {
+                    const next = e.target.value as PaymentMethod;
+                    setPaymentMethod(next);
+                    if (next !== 'Cash') setCashTenderedInput('');
+                  }}
                   className="w-full px-3 py-2 rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-950"
                 >
                   <option value="Cash">{tr(language, 'Cash', 'నగదు')}</option>
@@ -1792,6 +1843,16 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                 />
               </div>
             </div>
+
+            {paymentMethod === 'Cash' && totals.grandTotal > 0 && (
+              <CashTenderCalculator
+                payableAmount={totals.paidNum}
+                language={language}
+                tenderedInput={cashTenderedInput}
+                onTenderedChange={setCashTenderedInput}
+                onApplyPartialPaid={(amt) => setAmountPaidInput(String(amt))}
+              />
+            )}
 
             {paymentMethod !== 'Cash' && paymentMethod !== 'Unpaid' && (
               <input
@@ -1931,12 +1992,37 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
             >
               <div className="flex items-center gap-3 min-w-0 text-left">
                 <div className="relative w-11 h-11 rounded-2xl bg-[#0E4A5C]/90 border border-[#2DD4BF]/40 flex items-center justify-center shrink-0">
-                  <ShoppingBag className="w-5 h-5 text-[#5EEAD4]" />
+                  <motion.div
+                    key={`mobile-bag-${badgeBounceNonce}`}
+                    initial={
+                      prefersReducedMotion || badgeBounceNonce === 0
+                        ? false
+                        : { scale: 0.85, rotate: -10 }
+                    }
+                    animate={{ scale: 1, rotate: 0 }}
+                    transition={{ type: 'spring', stiffness: 520, damping: 12 }}
+                  >
+                    <ShoppingBag className="w-5 h-5 text-[#5EEAD4]" />
+                  </motion.div>
+                  {!prefersReducedMotion && badgeBounceNonce > 0 && (
+                    <motion.span
+                      key={`mobile-badge-ring-${badgeBounceNonce}`}
+                      initial={{ scale: 0.85, opacity: 0.85 }}
+                      animate={{ scale: 1.95, opacity: 0 }}
+                      transition={{ duration: 0.45, ease: 'easeOut' }}
+                      className="pointer-events-none absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] rounded-full border-2 border-[#FBBF24]"
+                      aria-hidden="true"
+                    />
+                  )}
                   <motion.span
-                    key={totalUnitsInCart}
-                    initial={{ scale: 0.65 }}
-                    animate={{ scale: 1 }}
-                    transition={{ type: 'spring', stiffness: 520, damping: 20 }}
+                    key={`mobile-badge-${badgeBounceNonce}`}
+                    initial={
+                      prefersReducedMotion || badgeBounceNonce === 0
+                        ? false
+                        : { scale: 0.35, y: 6, rotate: -14 }
+                    }
+                    animate={{ scale: 1, y: 0, rotate: 0 }}
+                    transition={{ type: 'spring', stiffness: 620, damping: 11, mass: 0.72 }}
                     className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-[#07162B] font-mono text-[11px] font-extrabold flex items-center justify-center shadow-md"
                   >
                     {cart.length}

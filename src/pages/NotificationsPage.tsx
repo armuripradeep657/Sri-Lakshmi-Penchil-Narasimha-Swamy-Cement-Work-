@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -11,7 +11,6 @@ import {
   CheckCircle2,
   Clock,
   CreditCard,
-  MessageSquare,
   Pencil,
   ShieldAlert,
   Smartphone,
@@ -23,9 +22,10 @@ import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
-import { formatAppDate, tr, translateStatus, translateSystemText } from '../lib/i18n';
+import { formatAppDate, tr, translateSystemText } from '../lib/i18n';
 import {
   getMobileNotificationStatus,
+  isEmbeddedPreviewIframe,
   isIosSafariNotStandalone,
   isMobileNotificationMuted,
   MobileNotificationPermissionState,
@@ -38,7 +38,6 @@ import { ApprovalRequest, NavPageId, NotificationItem } from '../types/billing';
 export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void }> = ({ onNavigate }) => {
   const {
     notifications,
-    messageLogs,
     approvalRequests,
     markNotificationRead,
     markAllNotificationsRead,
@@ -47,7 +46,6 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
     reviewApprovalRequest,
   } = useBillingData();
   const { language, isAdmin } = useAuth();
-  const [tab, setTab] = useState<'alerts' | 'messages'>('alerts');
   const [busyReqId, setBusyReqId] = useState<string | null>(null);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [clearingSeen, setClearingSeen] = useState(false);
@@ -58,6 +56,20 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
   const [mobileMuted, setMobileMuted] = useState<boolean>(() => isMobileNotificationMuted());
   const [mobileNotifBusy, setMobileNotifBusy] = useState(false);
   const iosNeedsInstall = useMemo(() => isIosSafariNotStandalone(), []);
+  const inEmbeddedFrame = useMemo(() => isEmbeddedPreviewIframe(), []);
+
+  useEffect(() => {
+    const syncPerm = () => {
+      setMobilePerm(getMobileNotificationStatus());
+      setMobileMuted(isMobileNotificationMuted());
+    };
+    window.addEventListener('focus', syncPerm);
+    document.addEventListener('visibilitychange', syncPerm);
+    return () => {
+      window.removeEventListener('focus', syncPerm);
+      document.removeEventListener('visibilitychange', syncPerm);
+    };
+  }, []);
 
   const handleEnableMobileNotifications = async () => {
     setMobileNotifBusy(true);
@@ -180,7 +192,6 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
       await markNotificationRead(n.id);
     }
     if (n.type === 'security_alert') {
-      setTab('alerts');
       return;
     }
     if (n.type === 'approval_request') {
@@ -327,6 +338,12 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
                     'On iPhone/iPad, tap Share → Add to Home Screen first, then open the installed app to receive direct mobile notifications.',
                     'iPhone/iPadలో ముందుగా Share → Add to Home Screen చేసి, ఇన్‌స్టాల్ చేసిన యాప్‌లో నోటిఫికేషన్లు ఆన్ చేయండి.'
                   )
+                : inEmbeddedFrame && mobilePerm !== 'granted'
+                ? tr(
+                    language,
+                    'For system notification tray alerts on mobile, open the app directly in Chrome/Safari or install it to your Home Screen.',
+                    'మొబైల్ నోటిఫికేషన్ బార్ అలర్ట్‌ల కోసం యాప్‌ను నేరుగా Chrome/Safariలో తెరవండి లేదా హోమ్ స్క్రీన్‌కు ఇన్‌స్టాల్ చేయండి.'
+                  )
                 : tr(
                     language,
                     'Receive new bills, payments, approvals, and critical security alerts straight in your phone notification tray.',
@@ -372,49 +389,29 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
       </div>
 
       {/* Clean Responsive Header Bar */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3 sm:p-4 shadow-xs space-y-3">
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3 sm:p-4 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          {/* Segmented Tab Switcher */}
-          <div className="grid grid-cols-2 sm:inline-flex gap-1.5 p-1 rounded-xl bg-[#F3EDE5] dark:bg-slate-800/80 border border-[#E5DDD3] dark:border-slate-700">
-            <button
-              type="button"
-              onClick={() => setTab('alerts')}
-              className={`min-h-[40px] px-3 sm:px-4 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
-                tab === 'alerts'
-                  ? 'bg-[#0A2240] text-white shadow-xs'
-                  : 'text-[#2D3138] dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
-              }`}
-            >
-              <Bell className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{tr(language, 'Alerts', 'అలర్ట్‌లు')}</span>
-              {unreadCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
-                    tab === 'alerts' ? 'bg-[#C86D1F] text-white' : 'bg-[#0A2240] text-white'
-                  }`}
-                >
-                  {unreadCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('messages')}
-              className={`min-h-[40px] px-3 sm:px-4 rounded-lg text-xs font-bold inline-flex items-center justify-center gap-1.5 transition ${
-                tab === 'messages'
-                  ? 'bg-[#0A2240] text-white shadow-xs'
-                  : 'text-[#2D3138] dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-700/60'
-              }`}
-            >
-              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">
-                {tr(language, 'WhatsApp / SMS', 'వాట్సాప్ / SMS')} ({messageLogs.length})
-              </span>
-            </button>
+          <div className="inline-flex items-center gap-2">
+            <div className="w-9 h-9 rounded-xl bg-[#0A2240] text-white flex items-center justify-center shrink-0">
+              <Bell className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-xs sm:text-sm font-bold text-[#0A2240] dark:text-white flex items-center gap-2">
+                <span>{tr(language, 'Alerts', 'అలర్ట్‌లు')}</span>
+                {unreadCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold leading-none bg-[#C86D1F] text-white">
+                    {unreadCount}
+                  </span>
+                )}
+              </div>
+              <div className="text-[11px] text-[#6D665E] dark:text-slate-400">
+                {tr(language, 'Real-time bills, payments & approvals', 'రియల్-టైమ్ బిల్లులు, చెల్లింపులు & ఆమోదాలు')}
+              </div>
+            </div>
           </div>
 
           {/* Bulk Alert Actions (Mark All Read + Remove All Seen) */}
-          {tab === 'alerts' && (unreadCount > 0 || seenCount > 0) && (
+          {(unreadCount > 0 || seenCount > 0) && (
             <div className="flex flex-wrap items-center gap-2">
               {unreadCount > 0 && (
                 <button
@@ -466,7 +463,7 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
       )}
 
       {/* Owner Pending Staff Approval Requests (Profile Updates, Bill Edits & Bill Deletions) */}
-      {tab === 'alerts' && isAdmin && pendingApprovals.length > 0 && (
+      {isAdmin && pendingApprovals.length > 0 && (
         <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#F0D9B5] dark:border-amber-900/60 overflow-hidden shadow-xs">
           <div className="px-4 py-3 bg-[#FDF3DF] dark:bg-amber-950/40 border-b border-[#F0D9B5] dark:border-amber-900/60 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-bold text-[#9A4307] dark:text-amber-300">
@@ -651,8 +648,7 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
       )}
 
       {/* Alerts Feed */}
-      {tab === 'alerts' ? (
-        <div className="space-y-2.5">
+      <div className="space-y-2.5">
           {notifications.length === 0 ? (
             <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 py-14 px-6 text-center space-y-2">
               <div className="w-12 h-12 rounded-2xl bg-[#F3EDE5] dark:bg-slate-800 text-[#8A8279] mx-auto flex items-center justify-center">
@@ -776,91 +772,6 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
             })
           )}
         </div>
-      ) : (
-        /* WhatsApp & SMS Delivery Logs */
-        <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 overflow-hidden shadow-xs">
-          {messageLogs.length === 0 ? (
-            <div className="py-12 px-6 text-center text-xs text-[#6D665E] dark:text-slate-400">
-              {tr(language, 'No WhatsApp or SMS messages logged yet.', 'వాట్సాప్ లేదా SMS లాగ్స్ ఇంకా లేవు.')}
-            </div>
-          ) : (
-            <>
-              {/* Mobile Card List */}
-              <div className="md:hidden divide-y divide-[#EFEAE2] dark:divide-slate-800">
-                {messageLogs.map((log) => (
-                  <div key={log.id} className="p-3.5 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-mono font-bold text-[#0A2240] dark:text-white">{log.billNumber}</span>
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                          log.status === 'sent'
-                            ? 'bg-[#E7F6EC] text-[#15803D]'
-                            : log.status === 'failed'
-                            ? 'bg-[#FCE8E6] text-[#C23B2B]'
-                            : 'bg-[#FDF3DF] text-[#9A4307]'
-                        }`}
-                      >
-                        {translateStatus(log.status, language)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-[11px] text-[#6D665E] dark:text-slate-400">
-                      <span className="uppercase font-semibold">{log.channel} · {log.recipientMobile}</span>
-                      <span>{formatAppDate(formatTimestamp(log.createdAt), language, true)}</span>
-                    </div>
-                    {log.errorMessage && (
-                      <div className="text-[11px] text-[#C23B2B]">{log.errorMessage}</div>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              {/* Desktop Table */}
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-xs text-left">
-                  <thead className="bg-[#FAF8F5] dark:bg-slate-800/70 border-b border-[#E5DDD3] dark:border-slate-800 text-[11px] uppercase text-[#6D665E] dark:text-slate-400">
-                    <tr>
-                      <th className="py-3 px-4">{tr(language, 'Time', 'సమయం')}</th>
-                      <th className="py-3 px-4">{tr(language, 'Channel', 'మాధ్యమం')}</th>
-                      <th className="py-3 px-4">{tr(language, 'Bill #', 'బిల్ #')}</th>
-                      <th className="py-3 px-4">{tr(language, 'Mobile', 'మొబైల్')}</th>
-                      <th className="py-3 px-4">{tr(language, 'Status', 'స్థితి')}</th>
-                      <th className="py-3 px-4">{tr(language, 'Details', 'వివరాలు')}</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EFEAE2] dark:divide-slate-800">
-                    {messageLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-[#FAF8F5] dark:hover:bg-slate-800/40">
-                        <td className="py-3 px-4 text-[#6D665E] dark:text-slate-400 whitespace-nowrap">
-                          {formatAppDate(formatTimestamp(log.createdAt), language, true)}
-                        </td>
-                        <td className="py-3 px-4 uppercase font-bold text-[#0A2240] dark:text-white">{log.channel}</td>
-                        <td className="py-3 px-4 font-mono font-bold text-[#0A2240] dark:text-white">{log.billNumber}</td>
-                        <td className="py-3 px-4 font-mono text-[#2D3138] dark:text-slate-300">{log.recipientMobile}</td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                              log.status === 'sent'
-                                ? 'bg-[#E7F6EC] text-[#15803D]'
-                                : log.status === 'failed'
-                                ? 'bg-[#FCE8E6] text-[#C23B2B]'
-                                : 'bg-[#FDF3DF] text-[#9A4307]'
-                            }`}
-                          >
-                            {translateStatus(log.status, language)}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-[#6D665E] dark:text-slate-400 max-w-xs truncate">
-                          {log.errorMessage || log.providerMessageId || '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
-        </div>
-      )}
     </div>
   );
 };

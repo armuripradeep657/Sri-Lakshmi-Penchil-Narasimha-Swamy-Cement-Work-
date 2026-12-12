@@ -91,6 +91,12 @@ import {
   writeFastCollectionCache,
   writeFastDocCache,
 } from '../lib/offlineSyncQueue';
+import {
+  getTodayLocalYmd,
+  type BackupCollectionCounts,
+  type RestoreBackupSummary,
+  type TransactionBackupArchive,
+} from '../lib/backupRestore';
 
 const TEN_DAYS_MS = 10 * 24 * 60 * 60 * 1000;
 const encryptedCacheMem = new Map<string, unknown>();
@@ -497,6 +503,7 @@ interface BillingDataContextValue {
     decision: 'approved' | 'rejected';
     decisionNote?: string;
   }) => Promise<void>;
+  restoreCloudBackupArchive: (archive: TransactionBackupArchive) => Promise<RestoreBackupSummary>;
 }
 
 const BillingDataContext = createContext<BillingDataContextValue | null>(null);
@@ -1575,13 +1582,31 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       submittedKeysRef.current.add(payload.idempotencyKey);
 
-      const useOfflineMode = !navigator.onLine || !firebaseUid;
+      const effectiveUid = auth.currentUser?.uid || actorUser.uid;
+      const safeOwnerUid = (accessContext.ownerUid || effectiveUid).slice(0, 128);
+      const safeAuthorizedUids = (
+        accessContext.authorizedUids.length
+          ? accessContext.authorizedUids
+          : Array.from(new Set([safeOwnerUid, effectiveUid].filter(Boolean)))
+      ).slice(0, 25);
+      const safeAuthorizedEmails = accessContext.authorizedEmails.slice(0, 25);
+      const isSafeDocId = (val?: string | null): val is string =>
+        typeof val === 'string' && val.length >= 1 && val.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(val);
+      const sanitizeSafeDocId = (val: string | undefined | null, prefix: string): string => {
+        const cleaned = String(val || '')
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 120);
+        return cleaned.length >= 1 ? cleaned : generateSafeId(prefix);
+      };
+
+      const useOfflineMode = !navigator.onLine || !firebaseUid || !auth.currentUser;
       if (useOfflineMode) setSyncState('offline');
 
       try {
         let calcData: ReturnType<typeof calculateBillTotalsLocal>;
 
-        if (navigator.onLine) {
+        if (navigator.onLine && auth.currentUser) {
           try {
             const calcRes = await apiFetch('/api/bills/calculate', {
               method: 'POST',
@@ -1598,12 +1623,19 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             });
             const json = await calcRes.json();
             if (!calcRes.ok) {
-              submittedKeysRef.current.delete(payload.idempotencyKey);
-              throw new Error(json.error || pickMsg('Server financial validation failed.', 'సర్వర్ లెక్కల నిర్ధారణ విఫలమైంది.'));
+              if (calcRes.status === 400) {
+                submittedKeysRef.current.delete(payload.idempotencyKey);
+                throw new Error(json.error || pickMsg('Server financial validation failed.', 'సర్వర్ లెక్కల నిర్ధారణ విఫలమైంది.'));
+              }
+              throw new Error('FALLBACK_LOCAL_CALC');
             }
             calcData = json;
           } catch (fetchErr) {
-            if (navigator.onLine && fetchErr instanceof Error && fetchErr.message.includes('validation')) {
+            if (
+              fetchErr instanceof Error &&
+              fetchErr.message !== 'FALLBACK_LOCAL_CALC' &&
+              (fetchErr.message.includes('validation') || fetchErr.message.includes('line item') || fetchErr.message.includes('Maximum 200'))
+            ) {
               throw fetchErr;
             }
             calcData = calculateBillTotalsLocal({
@@ -1633,32 +1665,54 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const verificationBarcode = generateUniqueMixedBarcode();
         const invoiceId = generateSafeId('inv');
         const creatorName = (userAccount.displayName || actorUser.email || 'Staff').slice(0, 120);
-        const ownerNotifTitle = !isAdmin
-          ? `New Bill ${''}` // replaced once bill number is resolved
-          : 'New Bill ';
+        const safeCustomerName = (payload.customerName.trim() || 'Walk-in Customer').slice(0, 160);
+        const safeCustomerMobile = (payload.customerMobile || '').trim().slice(0, 30);
+        const safeCustomerAddress = (payload.customerAddress || '').trim().slice(0, 400);
+        const safeCustomerId = isSafeDocId(payload.customerId) ? payload.customerId : '';
 
         type BatchWriteOp =
-          | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
-          | { type: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown> };
+          | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown>; critical?: boolean }
+          | { type: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown>; critical?: boolean };
 
         const commitOpsInChunks = async (ops: BatchWriteOp[], useOfflineSupport = true) => {
-          const CHUNK_SIZE = 5;
+          const CHUNK_SIZE = 4;
           for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
             const chunk = ops.slice(i, i + CHUNK_SIZE);
-            const batch = writeBatch(db);
-            for (const op of chunk) {
-              if (op.type === 'set') batch.set(op.ref, op.data);
-              else batch.update(op.ref, op.data);
-            }
-            if (useOfflineSupport) {
-              await commitWithOfflineSupport(batch.commit());
-            } else {
-              await batch.commit();
+            try {
+              const batch = writeBatch(db);
+              for (const op of chunk) {
+                if (op.type === 'set') batch.set(op.ref, op.data);
+                else batch.update(op.ref, op.data);
+              }
+              if (useOfflineSupport) {
+                await commitWithOfflineSupport(batch.commit());
+              } else {
+                await batch.commit();
+              }
+            } catch {
+              // Resilient per-operation fallback so a single non-critical write (e.g. deleted product stock update) never breaks staff billing
+              for (const op of chunk) {
+                try {
+                  const singlePromise =
+                    op.type === 'set' ? setDoc(op.ref, op.data) : updateDoc(op.ref, op.data);
+                  if (useOfflineSupport) {
+                    await commitWithOfflineSupport(singlePromise);
+                  } else {
+                    await singlePromise;
+                  }
+                } catch (singleErr) {
+                  if (op.critical) {
+                    throw singleErr;
+                  }
+                  console.warn('Non-critical post-bill write skipped:', op.ref.path, singleErr);
+                }
+              }
             }
           }
         };
 
         const buildPostBillOps = (billNo: string, offlineMode: boolean): BatchWriteOp[] => {
+          const safeBillNo = billNo.slice(0, 40);
           const ops: BatchWriteOp[] = [];
 
           if (calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
@@ -1666,24 +1720,25 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             ops.push({
               type: 'set',
               ref: doc(db, 'payments', payId),
+              critical: true,
               data: {
                 id: payId,
                 businessId,
-                ownerUid: accessContext.ownerUid,
-                authorizedUids: accessContext.authorizedUids,
-                authorizedEmails: accessContext.authorizedEmails,
+                ownerUid: safeOwnerUid,
+                authorizedUids: safeAuthorizedUids,
+                authorizedEmails: safeAuthorizedEmails,
                 billId,
-                billNumber: billNo,
-                customerId: payload.customerId || '',
-                customerName: payload.customerName.trim(),
+                billNumber: safeBillNo,
+                customerId: safeCustomerId,
+                customerName: safeCustomerName,
                 amount: calcData.amountPaid,
                 method: payload.paymentMethod,
-                referenceId: (payload.paymentReference || '').trim(),
+                referenceId: (payload.paymentReference || '').trim().slice(0, 120),
                 status: 'completed',
                 type: 'payment',
-                recordedByUid: actorUser.uid,
+                recordedByUid: effectiveUid,
                 recordedByName: creatorName,
-                notes: `${offlineMode ? 'Offline payment' : 'Initial payment'} for ${billNo}`,
+                notes: `${offlineMode ? 'Offline payment' : 'Initial payment'} for ${safeBillNo}`.slice(0, 300),
                 createdAt: serverTimestamp(),
               },
             });
@@ -1692,17 +1747,18 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           ops.push({
             type: 'set',
             ref: doc(db, 'invoices', invoiceId),
+            critical: true,
             data: {
               id: invoiceId,
               businessId,
-              ownerUid: accessContext.ownerUid,
-              authorizedUids: accessContext.authorizedUids,
-              authorizedEmails: accessContext.authorizedEmails,
+              ownerUid: safeOwnerUid,
+              authorizedUids: safeAuthorizedUids,
+              authorizedEmails: safeAuthorizedEmails,
               billId,
-              invoiceNumber: billNo,
+              invoiceNumber: safeBillNo,
               publicToken,
               revoked: false,
-              customerName: payload.customerName.trim(),
+              customerName: safeCustomerName,
               grandTotal: calcData.grandTotal,
               paymentStatus: calcData.paymentStatus,
               createdAt: serverTimestamp(),
@@ -1710,23 +1766,32 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             },
           });
 
+          const billNotif = buildBillNotifPayload(safeBillNo);
+          ops.push({
+            type: 'set',
+            ref: doc(db, 'notifications', billNotif.id),
+            data: billNotif,
+          });
+
           for (let i = 0; i < payload.items.length; i++) {
             const rawItem = payload.items[i];
             const calcItem = calcData.items[i];
             const itemId = generateSafeId('bi');
+            const safeProductId = sanitizeSafeDocId(rawItem.productId, 'custom');
             ops.push({
               type: 'set',
               ref: doc(db, 'billItems', itemId),
+              critical: true,
               data: {
                 id: itemId,
                 billId,
                 businessId,
-                ownerUid: accessContext.ownerUid,
-                authorizedUids: accessContext.authorizedUids,
-                authorizedEmails: accessContext.authorizedEmails,
-                productId: rawItem.productId,
+                ownerUid: safeOwnerUid,
+                authorizedUids: safeAuthorizedUids,
+                authorizedEmails: safeAuthorizedEmails,
+                productId: safeProductId,
                 productCode: (rawItem.productCode || '').slice(0, 40),
-                productName: rawItem.productName.slice(0, 160),
+                productName: (rawItem.productName || 'Item').trim().slice(0, 160),
                 variantLabel: (rawItem.variantLabel || '').slice(0, 80),
                 barcode: (rawItem.barcode || '').slice(0, 80),
                 imageUrl: rawItem.imageUrl && rawItem.imageUrl.length <= 2000 ? rawItem.imageUrl : '',
@@ -1740,13 +1805,13 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               },
             });
 
-            const cachedProd = products.find((p) => p.id === rawItem.productId);
-            if (cachedProd) {
+            const cachedProd = products.find((p) => p.id === rawItem.productId && !p.isDeleted);
+            if (cachedProd && isSafeDocId(cachedProd.id)) {
               const prevStock = Number(cachedProd.stock || 0);
               const nextStock = prevStock - calcItem.quantity;
               ops.push({
                 type: 'update',
-                ref: doc(db, 'products', rawItem.productId),
+                ref: doc(db, 'products', cachedProd.id),
                 data: {
                   stock: increment(-calcItem.quantity),
                   updatedAt: serverTimestamp(),
@@ -1759,19 +1824,19 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 data: {
                   id: invTxId,
                   businessId,
-                  ownerUid: accessContext.ownerUid,
-                  authorizedUids: accessContext.authorizedUids,
-                  authorizedEmails: accessContext.authorizedEmails,
-                  productId: rawItem.productId,
-                  productName: rawItem.productName.slice(0, 160),
+                  ownerUid: safeOwnerUid,
+                  authorizedUids: safeAuthorizedUids,
+                  authorizedEmails: safeAuthorizedEmails,
+                  productId: cachedProd.id,
+                  productName: (rawItem.productName || cachedProd.name || 'Product').trim().slice(0, 160),
                   type: 'sale',
                   quantityChange: -calcItem.quantity,
                   previousStock: prevStock,
                   newStock: nextStock,
                   billId,
-                  billNumber: billNo.slice(0, 40),
-                  note: `${offlineMode ? 'Sold offline via' : 'Sold via'} ${billNo}`.slice(0, 300),
-                  createdByUid: auth.currentUser?.uid || actorUser.uid,
+                  billNumber: safeBillNo,
+                  note: `${offlineMode ? 'Sold offline via' : 'Sold via'} ${safeBillNo}`.slice(0, 300),
+                  createdByUid: effectiveUid,
                   createdAt: serverTimestamp(),
                 },
               });
@@ -1785,15 +1850,15 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                   data: {
                     id: lowNotifId,
                     businessId,
-                    ownerUid: accessContext.ownerUid,
-                    authorizedUids: accessContext.authorizedUids,
-                    authorizedEmails: accessContext.authorizedEmails,
+                    ownerUid: safeOwnerUid,
+                    authorizedUids: safeAuthorizedUids,
+                    authorizedEmails: safeAuthorizedEmails,
                     title: `Low Stock Alert: ${rawItem.productName}`.slice(0, 160),
-                    message: `Remaining stock is ${nextStock} ${cachedProd.unit || 'units'} after ${billNo}.`.slice(0, 400),
+                    message: `Remaining stock is ${nextStock} ${cachedProd.unit || 'units'} after ${safeBillNo}.`.slice(0, 400),
                     type: 'low_stock',
                     relatedRecordType: 'product',
-                    relatedRecordId: rawItem.productId,
-                    billNumber: billNo.slice(0, 40),
+                    relatedRecordId: cachedProd.id,
+                    billNumber: safeBillNo,
                     creatorName,
                     isRead: false,
                     createdAt: serverTimestamp(),
@@ -1810,14 +1875,14 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             data: {
               id: auditId,
               businessId,
-              ownerUid: accessContext.ownerUid,
-              authorizedUids: accessContext.authorizedUids,
-              authorizedEmails: accessContext.authorizedEmails,
+              ownerUid: safeOwnerUid,
+              authorizedUids: safeAuthorizedUids,
+              authorizedEmails: safeAuthorizedEmails,
               action: 'CREATE_BILL',
               entityType: 'bill',
               entityId: billId,
-              summary: `Created ${billNo}${offlineMode ? ' offline' : ''} for ${payload.customerName.trim()} · Total ₹${calcData.grandTotal.toFixed(2)} · Paid ₹${calcData.amountPaid.toFixed(2)}`.slice(0, 400),
-              actorUid: auth.currentUser?.uid || actorUser.uid,
+              summary: `Created ${safeBillNo}${offlineMode ? ' offline' : ''} for ${safeCustomerName} · Total ₹${calcData.grandTotal.toFixed(2)} · Paid ₹${calcData.amountPaid.toFixed(2)}`.slice(0, 400),
+              actorUid: effectiveUid,
               actorEmail: (actorUser.email || '').slice(0, 160),
               actorName: creatorName,
               createdAt: serverTimestamp(),
@@ -1828,29 +1893,31 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         };
 
         let createdBillNumber = '';
-        void ownerNotifTitle;
 
         const buildPublicInvoicePayload = (billNo: string, bizSource: Business) => {
-          const mobileRaw = (payload.customerMobile || '').trim();
+          const safeBillNo = billNo.slice(0, 40);
+          const mobileRaw = safeCustomerMobile;
           const maskedMobile =
             mobileRaw.length >= 4 ? `${'*'.repeat(Math.max(0, mobileRaw.length - 4))}${mobileRaw.slice(-4)}` : '';
+          const rawLogo = bizSource.logoUrl || '';
+          const safeLogo = rawLogo.length <= 495000 ? rawLogo : '';
           return {
             token: publicToken,
             billId,
             businessId,
-            ownerUid: accessContext.ownerUid,
+            ownerUid: safeOwnerUid,
             revoked: false,
-            invoiceNumber: billNo,
-            verificationBarcode,
+            invoiceNumber: safeBillNo,
+            verificationBarcode: verificationBarcode.slice(0, 64),
             issuedAtIso: new Date().toISOString(),
-            businessName: bizSource.name,
-            businessPhone: bizSource.phone || '',
-            businessAddress: bizSource.address || '',
-            businessGstin: bizSource.gstin || '',
-            businessLogoUrl: bizSource.logoUrl || '',
-            customerName: payload.customerName.trim(),
-            customerPhoneMasked: maskedMobile,
-            customerAddress: (payload.customerAddress || '').trim(),
+            businessName: (bizSource.name || 'SLP Cement Work').slice(0, 160),
+            businessPhone: (bizSource.phone || '').slice(0, 30),
+            businessAddress: (bizSource.address || '').slice(0, 400),
+            businessGstin: (bizSource.gstin || '').slice(0, 20),
+            businessLogoUrl: safeLogo,
+            customerName: safeCustomerName,
+            customerPhoneMasked: maskedMobile.slice(0, 30),
+            customerAddress: safeCustomerAddress,
             itemsSummary: payload.items
               .map(
                 (it, idx) =>
@@ -1880,10 +1947,10 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             grandTotal: calcData.grandTotal,
             amountPaid: calcData.amountPaid,
             pendingBalance: calcData.pendingBalance,
-            paymentMethod: calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid',
+            paymentMethod: (calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid').slice(0, 40),
             paymentStatus: calcData.paymentStatus,
-            upiId: upiSetting?.upiId || '',
-            upiName: upiSetting?.accountHolderName || bizSource.name,
+            upiId: (upiSetting?.upiId || '').slice(0, 120),
+            upiName: (upiSetting?.accountHolderName || bizSource.name || 'SLP Cement Work').slice(0, 120),
             enableCustomerItemCounter: businessSettings?.enableCustomerItemCounter !== false,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -1891,6 +1958,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         };
 
         const buildBillDocPayload = (billNo: string) => {
+          const safeBillNo = billNo.slice(0, 40);
           const itemsSummary = payload.items
             .map((it) => `${it.productName}${it.variantLabel ? ` (${it.variantLabel})` : ''} x${it.quantity}`)
             .join(', ')
@@ -1898,15 +1966,15 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           return {
             id: billId,
             businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            billNumber: billNo,
-            verificationBarcode,
-            customerId: payload.customerId || '',
-            customerName: payload.customerName.trim().slice(0, 160),
-            customerMobile: (payload.customerMobile || '').trim().slice(0, 30),
-            customerAddress: (payload.customerAddress || '').trim().slice(0, 400),
+            ownerUid: safeOwnerUid,
+            authorizedUids: safeAuthorizedUids,
+            authorizedEmails: safeAuthorizedEmails,
+            billNumber: safeBillNo,
+            verificationBarcode: verificationBarcode.slice(0, 64),
+            customerId: safeCustomerId,
+            customerName: safeCustomerName,
+            customerMobile: safeCustomerMobile,
+            customerAddress: safeCustomerAddress,
             itemsSummary,
             itemCount: payload.items.length,
             subtotal: calcData.subtotal,
@@ -1928,32 +1996,35 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             billStatus: 'active',
             publicToken,
             publicLinkRevoked: false,
-            createdByUid: auth.currentUser?.uid || actorUser.uid,
+            createdByUid: effectiveUid,
             createdByName: creatorName,
-            notes: (payload.notes || '').trim().slice(0, 400),
+            notes: (payload.notes || '').trim().slice(0, 600),
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
         };
 
-        const buildBillNotifPayload = (billNo: string) => ({
-          id: generateSafeId('notif'),
-          businessId,
-          ownerUid: accessContext.ownerUid,
-          authorizedUids: accessContext.authorizedUids,
-          authorizedEmails: accessContext.authorizedEmails,
-          title: (!isAdmin ? `New Bill ${billNo} · ${creatorName}` : `New Bill ${billNo}`).slice(0, 160),
-          message: `${creatorName} billed ${payload.customerName.trim()} for ₹${calcData.grandTotal.toFixed(2)} (${calcData.paymentStatus}).`.slice(0, 400),
-          type: 'bill',
-          relatedRecordType: 'bill',
-          relatedRecordId: billId,
-          billNumber: billNo,
-          amount: calcData.grandTotal,
-          customerName: payload.customerName.trim(),
-          creatorName,
-          isRead: false,
-          createdAt: serverTimestamp(),
-        });
+        const buildBillNotifPayload = (billNo: string) => {
+          const safeBillNo = billNo.slice(0, 40);
+          return {
+            id: generateSafeId('notif'),
+            businessId,
+            ownerUid: safeOwnerUid,
+            authorizedUids: safeAuthorizedUids,
+            authorizedEmails: safeAuthorizedEmails,
+            title: (!isAdmin ? `New Bill ${safeBillNo} · ${creatorName}` : `New Bill ${safeBillNo}`).slice(0, 160),
+            message: `${creatorName} billed ${safeCustomerName} for ₹${calcData.grandTotal.toFixed(2)} (${calcData.paymentStatus}).`.slice(0, 400),
+            type: 'bill',
+            relatedRecordType: 'bill',
+            relatedRecordId: billId,
+            billNumber: safeBillNo,
+            amount: calcData.grandTotal,
+            customerName: safeCustomerName,
+            creatorName,
+            isRead: false,
+            createdAt: serverTimestamp(),
+          };
+        };
 
         const runOfflineBatchBill = async () => {
           const prefix = effectiveBusiness.billPrefix || 'SLP';
@@ -2269,7 +2340,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           );
         } else {
           try {
-            // Keep transaction compact (<=5 writes, <=2 reads) so staff bills never exceed Firestore's 20-lookup rule limit
+            // Keep transaction ultra-compact (3-4 writes, 1-2 reads) so staff bills stay far below Firestore's 20-lookup rule limit
             await runTransaction(db, async (tx) => {
               const bizRef = doc(db, 'businesses', businessId);
               const bizSnap = await tx.get(bizRef);
@@ -2278,11 +2349,11 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               }
               const bizData = bizSnap.data() as Business;
 
-              const seq = Math.trunc(Number(bizData.nextBillNumber || 1001));
-              const prefix = bizData.billPrefix || 'SLP';
-              createdBillNumber = `${prefix}-${seq}`;
+              const seq = Math.max(1, Math.trunc(Number(bizData.nextBillNumber || 1001)));
+              const prefix = (bizData.billPrefix || 'SLP').slice(0, 20);
+              createdBillNumber = `${prefix}-${seq}`.slice(0, 40);
 
-              const customerRef = payload.customerId ? doc(db, 'customers', payload.customerId) : null;
+              const customerRef = safeCustomerId ? doc(db, 'customers', safeCustomerId) : null;
               const customerSnap = customerRef ? await tx.get(customerRef) : null;
 
               tx.update(bizRef, {
@@ -2293,9 +2364,6 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               tx.set(doc(db, 'bills', billId), buildBillDocPayload(createdBillNumber));
               tx.set(doc(db, 'publicInvoices', publicToken), buildPublicInvoicePayload(createdBillNumber, bizData));
 
-              const notifData = buildBillNotifPayload(createdBillNumber);
-              tx.set(doc(db, 'notifications', notifData.id), notifData);
-
               if (customerRef && customerSnap?.exists()) {
                 const cData = customerSnap.data() as Customer;
                 tx.update(customerRef, {
@@ -2305,18 +2373,18 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                   lastPurchaseAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
                 });
-              } else if (payload.customerName.trim().toLowerCase() !== 'walk-in customer') {
+              } else if (safeCustomerName.toLowerCase() !== 'walk-in customer') {
                 const newCustId = generateSafeId('cust');
                 tx.set(doc(db, 'customers', newCustId), {
                   id: newCustId,
                   businessId,
-                  ownerUid: accessContext.ownerUid,
-                  authorizedUids: accessContext.authorizedUids,
-                  authorizedEmails: accessContext.authorizedEmails,
-                  name: payload.customerName.trim(),
-                  mobile: (payload.customerMobile || '').trim(),
+                  ownerUid: safeOwnerUid,
+                  authorizedUids: safeAuthorizedUids,
+                  authorizedEmails: safeAuthorizedEmails,
+                  name: safeCustomerName,
+                  mobile: safeCustomerMobile,
                   email: '',
-                  address: (payload.customerAddress || '').trim(),
+                  address: safeCustomerAddress,
                   totalPurchases: calcData.grandTotal,
                   outstandingBalance: calcData.pendingBalance,
                   billCount: 1,
@@ -2327,7 +2395,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               }
             });
 
-            // Commit line items, stock deductions, payment, invoice, low-stock alerts, and audit log in <=5-write batches
+            // Commit line items, stock deductions, payment, invoice, notification, low-stock alerts, and audit log in <=4-write batches
             await commitOpsInChunks(buildPostBillOps(createdBillNumber, false), true);
 
             setSyncState('saved');
@@ -6432,6 +6500,572 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     [actorUser, userAccount, isAdmin, businessId, accessContext, invoices, billItems, products, pickMsg]
   );
 
+  const restoreCloudBackupArchive = useCallback(
+    async (archive: TransactionBackupArchive): Promise<RestoreBackupSummary> => {
+      if (!actorUser || !isAdmin) {
+        throw new Error(
+          pickMsg(
+            'Only the Business Owner / Admin can restore cloud backups.',
+            'వ్యాపార యజమాని / అడ్మిన్ మాత్రమే క్లౌడ్ బ్యాకప్ పునరుద్ధరించగలరు.'
+          )
+        );
+      }
+
+      const effectiveUid = auth.currentUser?.uid || actorUser.uid;
+      const actorName = (
+        userAccount?.displayName ||
+        actorUser.email ||
+        'Owner'
+      ).slice(0, 120);
+
+      const safeId = (raw: unknown, prefix: string): string => {
+        const cleaned = String(raw || '')
+          .trim()
+          .replace(/[^A-Za-z0-9_-]/g, '')
+          .slice(0, 120);
+        return cleaned.length >= 1 ? cleaned : generateSafeId(prefix);
+      };
+
+      const safeStr = (raw: unknown, maxLen: number, fallback = ''): string => {
+        const s = typeof raw === 'string' ? raw.trim() : raw === null || raw === undefined ? '' : String(raw).trim();
+        return (s || fallback).slice(0, maxLen);
+      };
+
+      const safeNum = (raw: unknown, min = 0, max = Number.MAX_SAFE_INTEGER, fallback = 0): number => {
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.min(max, Math.max(min, n));
+      };
+
+      const safeYmd = (raw: unknown): string => {
+        const s = typeof raw === 'string' ? raw.trim() : '';
+        return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : getTodayLocalYmd();
+      };
+
+      const restored: BackupCollectionCounts = {
+        categories: 0,
+        products: 0,
+        customers: 0,
+        bills: 0,
+        billItems: 0,
+        payments: 0,
+        labourWorks: 0,
+        shopEntries: 0,
+      };
+      const skipped: BackupCollectionCounts = {
+        categories: 0,
+        products: 0,
+        customers: 0,
+        bills: 0,
+        billItems: 0,
+        payments: 0,
+        labourWorks: 0,
+        shopEntries: 0,
+      };
+      const warnings: string[] = [];
+
+      const baseAccess = {
+        businessId,
+        ownerUid: accessContext.ownerUid,
+        authorizedUids: accessContext.authorizedUids,
+        authorizedEmails: accessContext.authorizedEmails,
+      };
+
+      const writeDocsInChunks = async (
+        colName: string,
+        countKey: keyof BackupCollectionCounts,
+        entries: Array<{ id: string; data: Record<string, unknown> }>
+      ): Promise<Set<string>> => {
+        const writtenIds = new Set<string>();
+        const CHUNK_SIZE = 350;
+        for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+          const chunk = entries.slice(i, i + CHUNK_SIZE);
+          try {
+            const batch = writeBatch(db);
+            for (const entry of chunk) {
+              batch.set(doc(db, colName, entry.id), entry.data);
+            }
+            await commitWithOfflineSupport(batch.commit());
+            for (const entry of chunk) {
+              writtenIds.add(entry.id);
+              restored[countKey] += 1;
+            }
+          } catch {
+            // Fallback per-document so one existing/conflicting doc never blocks the remaining backup records
+            for (const entry of chunk) {
+              try {
+                const existingSnap = await getDoc(doc(db, colName, entry.id));
+                if (existingSnap.exists()) {
+                  skipped[countKey] += 1;
+                  writtenIds.add(entry.id);
+                  continue;
+                }
+                await setDoc(doc(db, colName, entry.id), entry.data);
+                writtenIds.add(entry.id);
+                restored[countKey] += 1;
+              } catch (docErr) {
+                skipped[countKey] += 1;
+                if (warnings.length < 6) {
+                  warnings.push(
+                    `${colName}/${entry.id}: ${docErr instanceof Error ? docErr.message : 'Skipped'}`
+                  );
+                }
+              }
+            }
+          }
+        }
+        return writtenIds;
+      };
+
+      // 1. Categories
+      const existingCategoryIds = new Set(categories.map((c) => c.id));
+      const catQueue: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const raw of archive.categories || []) {
+        const id = safeId(raw.id, 'cat');
+        if (existingCategoryIds.has(id)) {
+          skipped.categories += 1;
+          continue;
+        }
+        const name = safeStr(raw.name, 120);
+        if (!name) {
+          skipped.categories += 1;
+          continue;
+        }
+        const nameTe = safeStr(raw.nameTe, 120);
+        catQueue.push({
+          id,
+          data: {
+            id,
+            ...baseAccess,
+            name,
+            ...(nameTe ? { nameTe } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        existingCategoryIds.add(id);
+      }
+      await writeDocsInChunks('categories', 'categories', catQueue);
+
+      // 2. Products
+      const existingProductIds = new Set([
+        ...products.map((p) => p.id),
+        ...removedProducts.map((p) => p.id),
+      ]);
+      const prodQueue: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const raw of archive.products || []) {
+        const id = safeId(raw.id, 'prod');
+        if (existingProductIds.has(id)) {
+          skipped.products += 1;
+          continue;
+        }
+        const name = safeStr(raw.name, 160);
+        if (!name) {
+          skipped.products += 1;
+          continue;
+        }
+        const productCode = safeStr(raw.productCode, 40, `PRD-${id.slice(-6).toUpperCase()}`);
+        const category = safeStr(raw.category, 120, 'General');
+        const nameTe = safeStr(raw.nameTe, 160);
+        const barcode = safeStr(raw.barcode, 80);
+        const unit = safeStr(raw.unit, 40);
+        const variantsSummary = safeStr(raw.variantsSummary, 1000);
+        const imageUrl = safeStr(raw.imageUrl, 350000);
+        const description = safeStr(raw.description, 600);
+        prodQueue.push({
+          id,
+          data: {
+            id,
+            ...baseAccess,
+            productCode,
+            name,
+            ...(nameTe ? { nameTe } : {}),
+            category,
+            ...(barcode ? { barcode } : {}),
+            purchasePrice: safeNum(raw.purchasePrice, 0),
+            sellingPrice: safeNum(raw.sellingPrice, 0),
+            stock: safeNum(raw.stock, -100000),
+            lowStockThreshold: safeNum(raw.lowStockThreshold, 0, 1000000, 5),
+            taxRate: safeNum(raw.taxRate, 0, 100, 0),
+            ...(unit ? { unit } : {}),
+            ...(variantsSummary ? { variantsSummary } : {}),
+            ...(imageUrl ? { imageUrl } : {}),
+            ...(description ? { description } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        existingProductIds.add(id);
+      }
+      await writeDocsInChunks('products', 'products', prodQueue);
+
+      // 3. Customers
+      const existingCustomerIds = new Set(customers.map((c) => c.id));
+      const custQueue: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const raw of archive.customers || []) {
+        const id = safeId(raw.id, 'cust');
+        if (existingCustomerIds.has(id)) {
+          skipped.customers += 1;
+          continue;
+        }
+        const name = safeStr(raw.name, 160);
+        if (!name) {
+          skipped.customers += 1;
+          continue;
+        }
+        const mobile = safeStr(raw.mobile, 30);
+        const email = safeStr(raw.email, 160);
+        const address = safeStr(raw.address, 400);
+        custQueue.push({
+          id,
+          data: {
+            id,
+            ...baseAccess,
+            name,
+            ...(mobile ? { mobile } : {}),
+            ...(email ? { email } : {}),
+            ...(address ? { address } : {}),
+            totalPurchases: safeNum(raw.totalPurchases, 0),
+            outstandingBalance: safeNum(raw.outstandingBalance, 0),
+            billCount: Math.max(0, Math.round(safeNum(raw.billCount, 0))),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        existingCustomerIds.add(id);
+      }
+      await writeDocsInChunks('customers', 'customers', custQueue);
+
+      // 4. Bills (must be written BEFORE billItems & payments so Firestore exists() rules pass)
+      const existingBillIds = new Set([
+        ...bills.map((b) => b.id),
+        ...removedBills.map((b) => b.id),
+      ]);
+      const validBillIdsForChildren = new Set(existingBillIds);
+      const billQueue: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const raw of archive.bills || []) {
+        const id = safeId(raw.id, 'bill');
+        if (existingBillIds.has(id)) {
+          skipped.bills += 1;
+          continue;
+        }
+        const billNumber = safeStr(raw.billNumber, 40, `SLP-${id.slice(-6).toUpperCase()}`);
+        const customerName = safeStr(raw.customerName, 160, 'Walk-in Customer');
+        const gstTypeRaw = safeStr(raw.gstType, 20, 'NONE');
+        const gstType =
+          gstTypeRaw === 'CGST_SGST' || gstTypeRaw === 'IGST' ? gstTypeRaw : 'NONE';
+        const pmRaw = safeStr(raw.paymentMethod, 30, 'Cash');
+        const paymentMethod = (
+          ['Cash', 'UPI', 'Bank Transfer', 'Other', 'Unpaid'].includes(pmRaw) ? pmRaw : 'Cash'
+        ) as PaymentMethod;
+        const psRaw = safeStr(raw.paymentStatus, 20, 'paid');
+        const paymentStatus = ['paid', 'partial', 'pending', 'cancelled', 'refunded'].includes(psRaw)
+          ? psRaw
+          : 'paid';
+        const bsRaw = safeStr(raw.billStatus, 20, 'active');
+        const billStatus = ['active', 'cancelled', 'refunded'].includes(bsRaw) ? bsRaw : 'active';
+        const rawToken = safeStr(raw.publicToken, 128);
+        const publicToken =
+          rawToken.length >= 16 && /^[A-Za-z0-9_-]+$/.test(rawToken)
+            ? rawToken
+            : generateSecureToken();
+        const customerId = safeStr(raw.customerId, 128);
+        const customerMobile = safeStr(raw.customerMobile, 30);
+        const customerAddress = safeStr(raw.customerAddress, 400);
+        const itemsSummary = safeStr(raw.itemsSummary, 1500);
+        const verificationBarcode = safeStr(raw.verificationBarcode, 64);
+        const notes = safeStr(raw.notes, 600);
+
+        billQueue.push({
+          id,
+          data: {
+            id,
+            ...baseAccess,
+            billNumber,
+            ...(customerId ? { customerId } : {}),
+            customerName,
+            ...(customerMobile ? { customerMobile } : {}),
+            ...(customerAddress ? { customerAddress } : {}),
+            ...(itemsSummary ? { itemsSummary } : {}),
+            itemCount: safeNum(raw.itemCount, 0),
+            subtotal: safeNum(raw.subtotal, 0),
+            discountAmount: safeNum(raw.discountAmount, 0),
+            taxableAmount: safeNum(raw.taxableAmount, 0),
+            gstType,
+            cgstAmount: safeNum(raw.cgstAmount, 0),
+            sgstAmount: safeNum(raw.sgstAmount, 0),
+            igstAmount: safeNum(raw.igstAmount, 0),
+            totalTax: safeNum(raw.totalTax, 0),
+            labourCharge: safeNum(raw.labourCharge, 0),
+            labourRatePerPiece: safeNum(raw.labourRatePerPiece, 0),
+            autoCharge: safeNum(raw.autoCharge, 0),
+            grandTotal: safeNum(raw.grandTotal, 0),
+            amountPaid: safeNum(raw.amountPaid, 0),
+            pendingBalance: safeNum(raw.pendingBalance, 0),
+            paymentMethod,
+            paymentStatus,
+            billStatus,
+            publicToken,
+            publicLinkRevoked: Boolean(raw.publicLinkRevoked),
+            ...(verificationBarcode ? { verificationBarcode } : {}),
+            createdByUid: effectiveUid,
+            createdByName: safeStr(raw.createdByName, 120, actorName),
+            ...(notes ? { notes } : {}),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        existingBillIds.add(id);
+      }
+      const writtenBillIds = await writeDocsInChunks('bills', 'bills', billQueue);
+      writtenBillIds.forEach((bid) => validBillIdsForChildren.add(bid));
+
+      // 5. Bill Items
+      const existingBillItemIds = new Set(billItems.map((bi) => bi.id));
+      const itemQueue: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const raw of archive.billItems || []) {
+        const id = safeId(raw.id, 'bitem');
+        const billId = safeStr(raw.billId, 128).replace(/[^A-Za-z0-9_-]/g, '');
+        if (existingBillItemIds.has(id) || !billId || !validBillIdsForChildren.has(billId)) {
+          skipped.billItems += 1;
+          continue;
+        }
+        const productName = safeStr(raw.productName, 160, 'Restored Item');
+        const productId = safeId(raw.productId, 'prod');
+        const quantity = safeNum(raw.quantity, 0.01, Number.MAX_SAFE_INTEGER, 1);
+        const productCode = safeStr(raw.productCode, 40);
+        const variantLabel = safeStr(raw.variantLabel, 80);
+        const barcode = safeStr(raw.barcode, 80);
+        const imageUrl = safeStr(raw.imageUrl, 2000);
+        itemQueue.push({
+          id,
+          data: {
+            id,
+            billId,
+            ...baseAccess,
+            productId,
+            ...(productCode ? { productCode } : {}),
+            productName,
+            ...(variantLabel ? { variantLabel } : {}),
+            ...(barcode ? { barcode } : {}),
+            ...(imageUrl ? { imageUrl } : {}),
+            quantity,
+            unitPrice: safeNum(raw.unitPrice, 0),
+            discount: safeNum(raw.discount, 0),
+            taxRate: safeNum(raw.taxRate, 0, 100),
+            taxAmount: safeNum(raw.taxAmount, 0),
+            lineTotal: safeNum(raw.lineTotal, 0),
+            createdAt: serverTimestamp(),
+          },
+        });
+        existingBillItemIds.add(id);
+      }
+      await writeDocsInChunks('billItems', 'billItems', itemQueue);
+
+      // 6. Payments
+      const existingPaymentIds = new Set(payments.map((p) => p.id));
+      const payQueue: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const raw of archive.payments || []) {
+        const id = safeId(raw.id, 'pay');
+        const billId = safeStr(raw.billId, 128).replace(/[^A-Za-z0-9_-]/g, '');
+        const amount = safeNum(raw.amount, 0);
+        if (
+          existingPaymentIds.has(id) ||
+          !billId ||
+          !validBillIdsForChildren.has(billId) ||
+          amount <= 0
+        ) {
+          skipped.payments += 1;
+          continue;
+        }
+        const methodRaw = safeStr(raw.method, 30, 'Cash');
+        const method = ['Cash', 'UPI', 'Bank Transfer', 'Other'].includes(methodRaw)
+          ? methodRaw
+          : 'Cash';
+        const statusRaw = safeStr(raw.status, 20, 'completed');
+        const status = ['completed', 'pending', 'refunded'].includes(statusRaw)
+          ? statusRaw
+          : 'completed';
+        const typeRaw = safeStr(raw.type, 20, 'payment');
+        const type = typeRaw === 'refund' ? 'refund' : 'payment';
+        const customerId = safeStr(raw.customerId, 128);
+        const referenceId = safeStr(raw.referenceId, 120);
+        const notes = safeStr(raw.notes, 300);
+        payQueue.push({
+          id,
+          data: {
+            id,
+            ...baseAccess,
+            billId,
+            billNumber: safeStr(raw.billNumber, 40, 'RESTORED'),
+            ...(customerId ? { customerId } : {}),
+            customerName: safeStr(raw.customerName, 160, 'Walk-in Customer'),
+            amount,
+            method,
+            ...(referenceId ? { referenceId } : {}),
+            status,
+            type,
+            recordedByUid: effectiveUid,
+            recordedByName: safeStr(raw.recordedByName, 120, actorName),
+            ...(notes ? { notes } : {}),
+            createdAt: serverTimestamp(),
+          },
+        });
+        existingPaymentIds.add(id);
+      }
+      await writeDocsInChunks('payments', 'payments', payQueue);
+
+      // 7. Labour Works
+      const existingLabourIds = new Set(labourWorks.map((w) => w.id));
+      const labourQueue: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const raw of archive.labourWorks || []) {
+        const id = safeId(raw.id, 'lbr');
+        if (existingLabourIds.has(id)) {
+          skipped.labourWorks += 1;
+          continue;
+        }
+        const workerName = safeStr(raw.workerName, 160);
+        const workDone = safeStr(raw.workDone, 300);
+        if (!workerName || !workDone) {
+          skipped.labourWorks += 1;
+          continue;
+        }
+        const pmRaw = safeStr(raw.paymentMethod, 30, 'Cash');
+        const paymentMethod = ['Cash', 'UPI', 'Bank Transfer', 'Unpaid'].includes(pmRaw)
+          ? pmRaw
+          : 'Cash';
+        const note = safeStr(raw.note, 500);
+        labourQueue.push({
+          id,
+          data: {
+            id,
+            ...baseAccess,
+            workerName,
+            workDone,
+            workDate: safeYmd(raw.workDate),
+            wageAmount: safeNum(raw.wageAmount, 0),
+            paymentMethod,
+            ...(note ? { note } : {}),
+            recordedByUid: effectiveUid,
+            recordedByName: safeStr(raw.recordedByName, 120, actorName),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        existingLabourIds.add(id);
+      }
+      await writeDocsInChunks('labourWorks', 'labourWorks', labourQueue);
+
+      // 8. Shop Income / Expense Entries
+      const existingEntryIds = new Set(shopEntries.map((e) => e.id));
+      const entryQueue: Array<{ id: string; data: Record<string, unknown> }> = [];
+      for (const raw of archive.shopEntries || []) {
+        const id = safeId(raw.id, 'cash');
+        const amount = safeNum(raw.amount, 0);
+        const title = safeStr(raw.title, 160);
+        if (existingEntryIds.has(id) || !title || amount <= 0) {
+          skipped.shopEntries += 1;
+          continue;
+        }
+        const type = raw.type === 'income' ? 'income' : 'expense';
+        const pmRaw = safeStr(raw.paymentMethod, 30, 'Cash');
+        const paymentMethod = ['Cash', 'UPI', 'Bank Transfer', 'Other'].includes(pmRaw)
+          ? pmRaw
+          : 'Cash';
+        const category = safeStr(raw.category, 80);
+        const note = safeStr(raw.note, 500);
+        entryQueue.push({
+          id,
+          data: {
+            id,
+            ...baseAccess,
+            entryDate: safeYmd(raw.entryDate),
+            type,
+            title,
+            ...(category ? { category } : {}),
+            amount,
+            paymentMethod,
+            ...(note ? { note } : {}),
+            recordedByUid: effectiveUid,
+            recordedByName: safeStr(raw.recordedByName, 120, actorName),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        existingEntryIds.add(id);
+      }
+      await writeDocsInChunks('shopEntries', 'shopEntries', entryQueue);
+
+      const totalRestored =
+        restored.categories +
+        restored.products +
+        restored.customers +
+        restored.bills +
+        restored.billItems +
+        restored.payments +
+        restored.labourWorks +
+        restored.shopEntries;
+
+      const totalSkipped =
+        skipped.categories +
+        skipped.products +
+        skipped.customers +
+        skipped.bills +
+        skipped.billItems +
+        skipped.payments +
+        skipped.labourWorks +
+        skipped.shopEntries;
+
+      // Record an audit log entry for cloud restore accountability
+      try {
+        const audId = generateSafeId('aud');
+        await setDoc(doc(db, 'auditLogs', audId), {
+          id: audId,
+          ...baseAccess,
+          action: 'RESTORE_CLOUD_BACKUP',
+          entityType: 'backup',
+          entityId: safeId(archive.backupDate || 'backup', 'bkp'),
+          summary: `Restored ${totalRestored} records (${restored.bills} bills, ${restored.payments} payments, ${restored.labourWorks} labour, ${restored.shopEntries} cashbook) from ${archive.scope} backup (${archive.backupDate}); skipped ${totalSkipped} existing.`.slice(
+            0,
+            400
+          ),
+          actorUid: effectiveUid,
+          actorEmail: (actorUser.email || '').slice(0, 160),
+          actorName,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-blocking audit log write
+      }
+
+      return {
+        restored,
+        skipped,
+        totalRestored,
+        totalSkipped,
+        warnings,
+      };
+    },
+    [
+      actorUser,
+      userAccount,
+      isAdmin,
+      businessId,
+      accessContext,
+      categories,
+      products,
+      removedProducts,
+      customers,
+      bills,
+      removedBills,
+      billItems,
+      payments,
+      labourWorks,
+      shopEntries,
+      pickMsg,
+    ]
+  );
+
   return (
     <BillingDataContext.Provider
       value={{
@@ -6504,6 +7138,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         requestBillDeleteApproval,
         requestStockUpdateApproval,
         reviewApprovalRequest,
+        restoreCloudBackupArchive,
       }}
     >
       {children}

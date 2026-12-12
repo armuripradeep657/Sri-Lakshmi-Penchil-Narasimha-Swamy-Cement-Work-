@@ -45,7 +45,13 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { BillingDataProvider, CartItemInput, useBillingData } from './context/BillingDataContext';
 import { apiFetch } from './lib/apiClient';
 import { maskEmail, maskPhone } from './lib/e2eCrypto';
-import { sendDirectMobileNotification } from './lib/mobileNotifications';
+import { formatTimestamp } from './lib/firebase';
+import {
+  loadDeliveredNotificationIds,
+  saveDeliveredNotificationIds,
+  sendDirectMobileNotification,
+  syncAppBadge,
+} from './lib/mobileNotifications';
 import { SecurityWarningEvent, subscribeSecurityWarnings } from './lib/securityGuard';
 import { getCopyrightNotice, resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './lib/seedData';
 import { getDefaultProductImage, resolveProductImage } from './lib/productImages';
@@ -282,53 +288,82 @@ const AuthenticatedShell: React.FC = () => {
     [notifications]
   );
 
+  // Keep mobile PWA Home Screen app icon badge synced with unread alerts
+  useEffect(() => {
+    syncAppBadge(unreadNotifications);
+  }, [unreadNotifications]);
+
   const [ownerLiveAlert, setOwnerLiveAlert] = useState<{
     id: string;
     title: string;
     message: string;
     targetPage: NavPageId;
   } | null>(null);
-  const seenNotifIdsRef = useRef<Set<string>>(new Set());
-  const notifBootstrappedRef = useRef<boolean>(false);
+  const deliveredNotifIdsRef = useRef<Set<string> | null>(null);
+  const firstDeviceSeedDoneRef = useRef<boolean>(false);
+  const appBootTimestampRef = useRef<number>(Date.now());
   const ownerAlertTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!notifBootstrappedRef.current) {
-      notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
-      const t = window.setTimeout(() => {
-        notifBootstrappedRef.current = true;
-      }, 1400);
-      return () => window.clearTimeout(t);
+    if (notifications.length === 0) return;
+
+    if (deliveredNotifIdsRef.current === null) {
+      const persisted = loadDeliveredNotificationIds();
+      if (persisted) {
+        deliveredNotifIdsRef.current = persisted;
+        firstDeviceSeedDoneRef.current = true;
+      } else {
+        deliveredNotifIdsRef.current = new Set<string>();
+      }
     }
 
-    const unseenFresh = notifications.filter((n) => !seenNotifIdsRef.current.has(n.id) && !n.isRead);
-    notifications.forEach((n) => seenNotifIdsRef.current.add(n.id));
+    const delivered = deliveredNotifIdsRef.current;
+    const now = Date.now();
 
-    if (unseenFresh.length === 0) return;
+    // On first-ever run on this device, mark older historical alerts (> 2 min old) as seen
+    // so only genuinely recent / real-time incoming alerts trigger mobile notifications.
+    if (!firstDeviceSeedDoneRef.current) {
+      firstDeviceSeedDoneRef.current = true;
+      notifications.forEach((n) => {
+        const createdMs = formatTimestamp(n.createdAt).getTime();
+        if (n.isRead || (createdMs > 0 && now - createdMs > 120_000)) {
+          delivered.add(n.id);
+        }
+      });
+      saveDeliveredNotificationIds(delivered);
+    }
 
-    const myName = (userAccount?.displayName || '').trim().toLowerCase();
-
-    // Send direct mobile OS notifications for fresh app events
-    for (const n of unseenFresh.slice(0, 3)) {
-      const creator = (n.creatorName || '').trim().toLowerCase();
-      const isOwnBillNotif = n.type === 'bill' && Boolean(myName) && creator === myName;
-      if (isOwnBillNotif) continue;
-
-      if (!isAdmin && n.type !== 'approval_decision' && n.type !== 'security_alert') {
-        continue;
+    const unseenFresh = notifications.filter((n) => {
+      if (n.isRead || delivered.has(n.id)) return false;
+      const createdMs = formatTimestamp(n.createdAt).getTime();
+      // Ignore stale alerts older than 24h on reconnect, accept pending server timestamps (createdMs <= 0) or recent alerts
+      if (createdMs > 0 && now - createdMs > 24 * 60 * 60 * 1000 && createdMs < appBootTimestampRef.current) {
+        delivered.add(n.id);
+        return false;
       }
+      return true;
+    });
 
-      const targetPage: NavPageId =
-        n.type === 'approval_request' || n.type === 'security_alert'
-          ? 'notifications'
-          : n.type === 'low_stock'
-          ? 'inventory'
-          : n.type === 'payment'
-          ? 'payments'
-          : n.type === 'device'
-          ? 'devices'
-          : 'bill-history';
+    if (unseenFresh.length === 0) {
+      return;
+    }
 
+    unseenFresh.forEach((n) => delivered.add(n.id));
+    saveDeliveredNotificationIds(delivered);
+
+    const resolveTargetPage = (type: string): NavPageId => {
+      if (type === 'approval_request' || type === 'security_alert' || type === 'approval_decision') {
+        return 'notifications';
+      }
+      if (type === 'low_stock') return isAdmin ? 'inventory' : 'notifications';
+      if (type === 'payment') return isAdmin ? 'payments' : 'bill-history';
+      if (type === 'device') return isAdmin ? 'devices' : 'notifications';
+      return 'bill-history';
+    };
+
+    // Deliver direct mobile OS notifications for every fresh real-time alert
+    for (const n of unseenFresh.slice(0, 4)) {
+      const targetPage = resolveTargetPage(n.type);
       void sendDirectMobileNotification({
         title: translateSystemText(n.title, language),
         body: translateSystemText(n.message, language),
@@ -338,40 +373,20 @@ const AuthenticatedShell: React.FC = () => {
       });
     }
 
-    if (!isAdmin) {
-      setOwnerLiveAlert(null);
-      return;
-    }
-
-    const freshAlert = unseenFresh.find((n) => {
-      if (n.type === 'security_alert') return true;
-      if (n.type === 'bill') {
-        const creator = (n.creatorName || '').trim().toLowerCase();
-        return Boolean(creator) && creator !== myName;
-      }
-      return n.type === 'approval_request' || n.type === 'payment' || n.type === 'low_stock';
-    });
-
-    if (freshAlert) {
+    const latestFresh = unseenFresh[0];
+    if (latestFresh) {
       setOwnerLiveAlert({
-        id: freshAlert.id,
-        title: translateSystemText(freshAlert.title, language),
-        message: translateSystemText(freshAlert.message, language),
-        targetPage:
-          freshAlert.type === 'approval_request' || freshAlert.type === 'security_alert'
-            ? 'notifications'
-            : freshAlert.type === 'payment'
-            ? 'payments'
-            : freshAlert.type === 'low_stock'
-            ? 'inventory'
-            : 'bill-history',
+        id: latestFresh.id,
+        title: translateSystemText(latestFresh.title, language),
+        message: translateSystemText(latestFresh.message, language),
+        targetPage: resolveTargetPage(latestFresh.type),
       });
       if (ownerAlertTimerRef.current) window.clearTimeout(ownerAlertTimerRef.current);
       ownerAlertTimerRef.current = window.setTimeout(() => {
         setOwnerLiveAlert(null);
       }, 7500);
     }
-  }, [isAdmin, notifications, userAccount?.displayName, language]);
+  }, [isAdmin, notifications, language]);
 
   // Listen for notification click navigation from Service Worker or desktop notification
   useEffect(() => {
@@ -1129,9 +1144,9 @@ const AuthenticatedShell: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Owner Live Staff-Bill / Approval Notification Toast */}
+      {/* Live Real-Time Mobile & In-App Notification Toast */}
       <AnimatePresence>
-        {isAdmin && ownerLiveAlert && (
+        {ownerLiveAlert && (
           <motion.div
             key={ownerLiveAlert.id}
             initial={{ opacity: 0, y: -20, scale: 0.94 }}
@@ -1146,7 +1161,7 @@ const AuthenticatedShell: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <div className="text-[10px] font-bold uppercase tracking-wide text-[#9A4307]">
-                  {tr(language, 'Staff Activity Alert', 'సిబ్బంది బిల్ హెచ్చరిక')}
+                  {tr(language, 'Live Notification', 'లైవ్ నోటిఫికేషన్')}
                 </div>
                 <div className="text-xs font-bold text-[#0A2240] dark:text-white truncate">
                   {ownerLiveAlert.title}

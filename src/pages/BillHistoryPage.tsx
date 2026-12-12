@@ -50,6 +50,7 @@ import { Bill, BillItem, GstType, PaymentMethod } from '../types/billing';
 import { PostBillActionsModal } from '../components/InvoiceViews';
 import { ScannerModal } from '../components/ScannerModal';
 import { ModalPortal } from '../components/ModalPortal';
+import { CashTenderCalculator } from '../components/CashTenderCalculator';
 
 type HistorySectionTab = 'all' | 'bills' | 'labour' | 'cashbook';
 type CreatorFilter = 'all' | 'staff' | 'mine';
@@ -2585,6 +2586,7 @@ const SimpleActionModal: React.FC<{
 }) => {
   const [amount, setAmount] = useState(defaultAmount ?? 0);
   const [method, setMethod] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Other'>('Cash');
+  const [cashTenderedInput, setCashTenderedInput] = useState('');
   const [reason, setReason] = useState(defaultReason);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -2640,7 +2642,11 @@ const SimpleActionModal: React.FC<{
             </label>
             <select
               value={method}
-              onChange={(e) => setMethod(e.target.value as 'Cash' | 'UPI' | 'Bank Transfer' | 'Other')}
+              onChange={(e) => {
+                const next = e.target.value as 'Cash' | 'UPI' | 'Bank Transfer' | 'Other';
+                setMethod(next);
+                if (next !== 'Cash') setCashTenderedInput('');
+              }}
               className="w-full px-3 py-2 text-sm rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-[#0A2240] dark:text-slate-100 font-medium focus:outline-none focus:ring-2 focus:ring-[#0A2240] dark:focus:ring-amber-400/60"
             >
               <option value="Cash">{translatePaymentMethod('Cash', language)}</option>
@@ -2649,6 +2655,17 @@ const SimpleActionModal: React.FC<{
               <option value="Other">{translatePaymentMethod('Other', language)}</option>
             </select>
           </div>
+        )}
+
+        {showMethod && !danger && method === 'Cash' && amount > 0 && (
+          <CashTenderCalculator
+            payableAmount={amount}
+            language={language}
+            tenderedInput={cashTenderedInput}
+            onTenderedChange={setCashTenderedInput}
+            onApplyPartialPaid={(amt) => setAmount(Math.min(defaultAmount ?? amt, amt))}
+            compact
+          />
         )}
 
         <div>

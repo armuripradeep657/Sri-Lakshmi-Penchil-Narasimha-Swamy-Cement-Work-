@@ -12,12 +12,20 @@ import {
   Copy,
   Check,
   Globe,
+  FileText,
+  Receipt,
 } from 'lucide-react';
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import { db, isTransientFirestoreNetworkError } from '../lib/firebase';
 import { trackInvalidInvoiceLinkProbe } from '../lib/securityGuard';
-import { buildPhonePeUri, buildUpiUri, formatCurrency, loadFadedWatermarkDataUrl } from '../lib/upiAndExport';
+import {
+  buildPhonePeUri,
+  buildUpiUri,
+  formatCurrency,
+  generateThermalReceiptPdf,
+  loadFadedWatermarkDataUrl,
+} from '../lib/upiAndExport';
 import {
   drawCode128OnCanvas,
   generateCode128SvgDataUrl,
@@ -26,6 +34,7 @@ import {
 } from '../lib/barcodeAndBillImage';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
 import { AnimatedLogoBackdrop } from '../components/AnimatedLogoBackdrop';
+import { ThermalReceiptPreview } from '../components/InvoiceViews';
 import { resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from '../lib/seedData';
 import { Bill, BillItem, Business, Language, PublicInvoice, UpiSetting } from '../types/billing';
 import {
@@ -70,6 +79,8 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
   const [qrUrl, setQrUrl] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
   const [sharingImage, setSharingImage] = useState(false);
+  const [viewMode, setViewMode] = useState<'a4' | 'thermal'>('a4');
+  const [thermalWidth, setThermalWidth] = useState<'58mm' | '80mm'>('80mm');
 
   const togglePortalLanguage = () => {
     setLanguage((prev) => {
@@ -235,7 +246,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
     });
   }, [invoice, isDue]);
 
-  const buildPseudoBillData = () => {
+  const pseudoBillData = useMemo(() => {
     if (!invoice) return null;
     const pseudoBill: Bill = {
       id: invoice.token,
@@ -261,7 +272,10 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
       pendingBalance: invoice.pendingBalance || 0,
       paymentMethod: (invoice.paymentMethod as Bill['paymentMethod']) || 'UPI',
       paymentStatus: invoice.paymentStatus,
-      billStatus: 'active',
+      billStatus:
+        invoice.paymentStatus === 'cancelled' || invoice.paymentStatus === 'refunded'
+          ? 'cancelled'
+          : 'active',
       publicToken: invoice.token,
       publicLinkRevoked: invoice.revoked,
       createdByUid: invoice.ownerUid,
@@ -308,13 +322,28 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
         }
       : null;
     return { pseudoBill, pseudoItems, pseudoBiz, pseudoUpi };
-  };
+  }, [invoice, parsedItems, verificationCode, language]);
 
   const handleDownloadPdf = async () => {
     if (!invoice) return;
 
+    if (viewMode === 'thermal' && pseudoBillData) {
+      const thermalPdf = await generateThermalReceiptPdf({
+        bill: pseudoBillData.pseudoBill,
+        items: pseudoBillData.pseudoItems,
+        business: pseudoBillData.pseudoBiz,
+        paperWidth: thermalWidth,
+        upi: pseudoBillData.pseudoUpi,
+        showLogo: true,
+        showQrCode: true,
+        language,
+      });
+      thermalPdf.save(`${invoice.invoiceNumber}_${thermalWidth}_Thermal_Slip.pdf`);
+      return;
+    }
+
     if (language === 'te') {
-      const built = buildPseudoBillData();
+      const built = pseudoBillData;
       if (built) {
         const { dataUrl } = await generateShareableBillImage({
           bill: built.pseudoBill,
@@ -467,7 +496,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
 
   const handleShareWhatsAppImage = async () => {
     if (!invoice) return;
-    const built = buildPseudoBillData();
+    const built = pseudoBillData;
     if (!built) return;
     setSharingImage(true);
     try {
@@ -588,53 +617,164 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
               </span>
             </div>
           </div>
-          <div className="flex flex-wrap items-center justify-center sm:justify-end gap-1.5 pt-1 border-t border-[#F0E9DF]">
-            <button
-              type="button"
-              onClick={togglePortalLanguage}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-[#F6F1EA] text-[#0A2240] text-xs font-semibold hover:bg-[#EFE8DF]"
-            >
-              <Globe className="w-3.5 h-3.5 text-[#9A4307]" />
-              {language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}
-            </button>
-            <button
-              type="button"
-              onClick={handleSharePaymentLink}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-[#F6F1EA] text-[#0A2240] text-xs font-semibold hover:bg-[#EFE8DF]"
-            >
-              {copiedLink ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Share2 className="w-3.5 h-3.5 text-[#9A4307]" />}
-              {copiedLink ? tr(language, 'Copied', 'కాపీ అయింది') : tr(language, 'Share Link', 'లింక్ షేర్')}
-            </button>
-            <button
-              type="button"
-              onClick={handleShareWhatsAppImage}
-              disabled={sharingImage}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
-            >
-              <ImageIcon className="w-3.5 h-3.5" />
-              {sharingImage
-                ? tr(language, 'Rendering...', 'తయారవుతోంది...')
-                : tr(language, 'WhatsApp Image', 'వాట్సాప్ బిల్ చిత్రం')}
-            </button>
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-white text-[#0A2240] text-xs font-semibold hover:bg-[#F6F1EA]"
-            >
-              <Printer className="w-3.5 h-3.5 text-[#9A4307]" />
-              {tr(language, 'Print', 'ప్రింట్')}
-            </button>
-            <button
-              type="button"
-              onClick={handleDownloadPdf}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#13325B]"
-            >
-              <Download className="w-3.5 h-3.5" />
-              {tr(language, 'PDF', 'పీడీఎఫ్')}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0E9DF]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div
+                role="tablist"
+                aria-label={tr(language, 'Invoice view format', 'ఇన్వాయిస్ వీక్షణ విధానం')}
+                className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3EDE5] border border-[#E5DDD3]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'a4'}
+                  onClick={() => setViewMode('a4')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    viewMode === 'a4'
+                      ? 'bg-[#0A2240] text-white shadow-xs'
+                      : 'text-[#6D665E] hover:text-[#0A2240]'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  {tr(language, 'A4 Invoice', 'ఏ4 ఇన్వాయిస్')}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === 'thermal'}
+                  onClick={() => setViewMode('thermal')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                    viewMode === 'thermal'
+                      ? 'bg-[#0A2240] text-white shadow-xs'
+                      : 'text-[#6D665E] hover:text-[#0A2240]'
+                  }`}
+                >
+                  <Receipt className="w-3.5 h-3.5" />
+                  {tr(language, 'Thermal Slip', 'థర్మల్ స్లిప్')}
+                </button>
+              </div>
+
+              {viewMode === 'thermal' && (
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F3EDE5] border border-[#E5DDD3]">
+                  <button
+                    type="button"
+                    onClick={() => setThermalWidth('58mm')}
+                    className={`px-2 py-1 text-[11px] font-mono font-semibold rounded-lg transition-colors ${
+                      thermalWidth === '58mm'
+                        ? 'bg-white text-[#0A2240] shadow-xs'
+                        : 'text-[#6D665E] hover:text-[#0A2240]'
+                    }`}
+                  >
+                    {language === 'te' ? '58 మి.మీ.' : '58mm'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setThermalWidth('80mm')}
+                    className={`px-2 py-1 text-[11px] font-mono font-semibold rounded-lg transition-colors ${
+                      thermalWidth === '80mm'
+                        ? 'bg-white text-[#0A2240] shadow-xs'
+                        : 'text-[#6D665E] hover:text-[#0A2240]'
+                    }`}
+                  >
+                    {language === 'te' ? '80 మి.మీ.' : '80mm'}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-center sm:justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={togglePortalLanguage}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-[#F6F1EA] text-[#0A2240] text-xs font-semibold hover:bg-[#EFE8DF]"
+              >
+                <Globe className="w-3.5 h-3.5 text-[#9A4307]" />
+                {language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}
+              </button>
+              <button
+                type="button"
+                onClick={handleSharePaymentLink}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-[#F6F1EA] text-[#0A2240] text-xs font-semibold hover:bg-[#EFE8DF]"
+              >
+                {copiedLink ? <Check className="w-3.5 h-3.5 text-[#15803D]" /> : <Share2 className="w-3.5 h-3.5 text-[#9A4307]" />}
+                {copiedLink ? tr(language, 'Copied', 'కాపీ అయింది') : tr(language, 'Share Link', 'లింక్ షేర్')}
+              </button>
+              <button
+                type="button"
+                onClick={handleShareWhatsAppImage}
+                disabled={sharingImage}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <ImageIcon className="w-3.5 h-3.5" />
+                {sharingImage
+                  ? tr(language, 'Rendering...', 'తయారవుతోంది...')
+                  : tr(language, 'WhatsApp Image', 'వాట్సాప్ బిల్ చిత్రం')}
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#DFD7CC] bg-white text-[#0A2240] text-xs font-semibold hover:bg-[#F6F1EA]"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#9A4307]" />
+                {tr(language, 'Print', 'ప్రింట్')}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPdf}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#13325B]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {viewMode === 'thermal'
+                  ? tr(language, 'Thermal PDF', 'థర్మల్ పీడీఎఫ్')
+                  : tr(language, 'PDF', 'పీడీఎఫ్')}
+              </button>
+            </div>
           </div>
         </div>
 
+        {viewMode === 'thermal' && pseudoBillData ? (
+          <div className="space-y-3.5">
+            <div className="flex justify-center py-2">
+              <ThermalReceiptPreview
+                bill={pseudoBillData.pseudoBill}
+                items={pseudoBillData.pseudoItems}
+                business={pseudoBillData.pseudoBiz}
+                settings={{
+                  id: invoice.businessId,
+                  businessId: invoice.businessId,
+                  ownerUid: invoice.ownerUid,
+                  authorizedUids: [],
+                  paperWidth: thermalWidth,
+                  fontSize: 'md',
+                  showLogo: true,
+                  showThermalLogo: true,
+                  showQrCode: true,
+                }}
+                paperWidth={thermalWidth}
+                qrDataUrl={qrUrl}
+                language={language}
+              />
+            </div>
+
+            {isDue && upiPayUri && (
+              <div className="no-print max-w-md mx-auto p-3.5 rounded-2xl border border-[#F0D9B5] bg-[#FDF3DF] flex flex-wrap items-center justify-center gap-2 shadow-xs">
+                <a
+                  href={phonePeUri || upiPayUri}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#5F259F] text-white text-xs font-semibold hover:opacity-90"
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  {tr(language, 'Pay with PhonePe', 'ఫోన్‌పే ద్వారా చెల్లించండి')}
+                </a>
+                <a
+                  href={upiPayUri}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#13325B]"
+                >
+                  {tr(language, 'Pay via GPay / Any UPI', 'జీపే / ఇతర యూపీఐ ద్వారా చెల్లించండి')}
+                </a>
+              </div>
+            )}
+          </div>
+        ) : (
         <div className="print-only-container bg-white rounded-2xl border border-[#E5DDD3] shadow-sm overflow-hidden">
           <div className="bg-gradient-to-br from-[#0A2240] via-[#0F2D54] to-[#081A33] text-white p-5 sm:p-6 space-y-4">
             <div className="flex items-start gap-3.5">
@@ -819,7 +959,6 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
                             'చెల్లించడానికి క్యూఆర్ స్కాన్ చేయండి లేదా కింది ఫోన్‌పే / యూపీఐ బటన్ నొక్కండి'
                           )}
                         </div>
-                        {invoice.upiId && <div className="font-mono text-[#2D3138]">{invoice.upiId}</div>}
                       </div>
                     </div>
 
@@ -933,6 +1072,7 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
             </div>
           </div>
         </div>
+        )}
 
         <footer className="text-center text-xs text-[#6D665E] pt-1 pb-3">
           <span>{getCopyrightNoticeLocalized(invoice.businessName, language)}</span>

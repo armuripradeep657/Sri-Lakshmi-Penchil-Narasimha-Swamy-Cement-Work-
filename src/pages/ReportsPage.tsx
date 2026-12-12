@@ -25,6 +25,7 @@ import { formatTimestamp } from '../lib/firebase';
 import { apiFetch } from '../lib/apiClient';
 import { exportRowsToCsv, exportRowsToExcel, formatCurrency } from '../lib/upiAndExport';
 import { AnimatedNumber, MotionCard } from '../components/MotionPrimitives';
+import { BackupRestorePanel } from '../components/BackupRestorePanel';
 import {
   formatAppDate,
   tr,
@@ -676,6 +677,9 @@ export const ReportsPage: React.FC = () => {
           </tbody>
         </table>
       </div>
+
+      {/* One-Click Daily SQLite & JSON Backup / Restore */}
+      <BackupRestorePanel compact />
     </div>
   );
 };

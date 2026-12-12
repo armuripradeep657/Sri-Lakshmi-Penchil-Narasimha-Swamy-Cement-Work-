@@ -3,7 +3,6 @@ import {
   BellRing,
   Building2,
   Clock,
-  Download,
   Globe,
   Lock,
   MessageCircle,
@@ -31,6 +30,7 @@ import {
 import { emergencyPurgePersonalData, isSecureHttpsContext } from '../lib/securityGuard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductItemCounter } from '../components/ProductItemCounter';
+import { BackupRestorePanel } from '../components/BackupRestorePanel';
 import { AppPermissionsPanel, LegalDocType, LegalModal } from '../components/LegalModals';
 import {
   formatAppDate,
@@ -51,10 +51,7 @@ export const BusinessSettingsPage: React.FC = () => {
     businessSettings,
     products,
     removedProducts,
-    customers,
-    bills,
     removedBills,
-    payments,
     categories,
     approvalRequests,
     saveBusinessProfile,
@@ -104,7 +101,6 @@ export const BusinessSettingsPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [restorePreview, setRestorePreview] = useState<string | null>(null);
   const [recoveryTab, setRecoveryTab] = useState<'bills' | 'products'>('bills');
   const [recoveryBusyId, setRecoveryBusyId] = useState<string | null>(null);
   const [confirmPermanentId, setConfirmPermanentId] = useState<string | null>(null);
@@ -229,44 +225,6 @@ export const BusinessSettingsPage: React.FC = () => {
       );
     } finally {
       setSaving(false);
-    }
-  };
-
-  const handleExportCloudBackup = () => {
-    const payload = {
-      exportedAt: new Date().toISOString(),
-      business,
-      businessSettings,
-      categories,
-      products,
-      customers,
-      bills,
-      payments,
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `slp-billing-backup-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleInspectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const text = await file.text();
-      const parsed = JSON.parse(text);
-      setRestorePreview(
-        tr(
-          language,
-          `Verified backup from ${parsed.exportedAt || 'unknown date'}: ${parsed.products?.length || 0} products, ${parsed.customers?.length || 0} customers, ${parsed.bills?.length || 0} bills, ${parsed.payments?.length || 0} payments.`,
-          `ధృవీకరించబడిన బ్యాకప్ (${parsed.exportedAt || 'తెలియని తేదీ'}): ${parsed.products?.length || 0} ఉత్పత్తులు, ${parsed.customers?.length || 0} కస్టమర్లు, ${parsed.bills?.length || 0} బిల్లులు, ${parsed.payments?.length || 0} చెల్లింపులు.`
-        )
-      );
-    } catch {
-      setRestorePreview(tr(language, 'Invalid JSON backup archive.', 'చెల్లని బ్యాకప్ ఫైల్.'));
     }
   };
 
@@ -949,27 +907,6 @@ export const BusinessSettingsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Backup & Restore */}
-      <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-6 space-y-3">
-        <h3 className="text-sm font-bold text-[#0A2240] dark:text-white">
-          {tr(language, 'Cloud Data Backup & Verification', 'క్లౌడ్ డేటా బ్యాకప్ & ధృవీకరణ')}
-        </h3>
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <button
-            type="button"
-            onClick={handleExportCloudBackup}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 font-semibold hover:bg-[#FAF8F5] dark:hover:bg-slate-800"
-          >
-            <Download className="w-3.5 h-3.5" /> {tr(language, 'Export Full JSON Cloud Backup', 'పూర్తి క్లౌడ్ బ్యాకప్ డౌన్‌లోడ్ చేయి')}
-          </button>
-          <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 font-semibold cursor-pointer hover:bg-[#FAF8F5] dark:hover:bg-slate-800">
-            <Upload className="w-3.5 h-3.5" /> {tr(language, 'Verify Backup File', 'బ్యాకప్ ఫైల్ తనిఖీ చేయి')}
-            <input type="file" accept="application/json" onChange={handleInspectBackupFile} className="hidden" />
-          </label>
-        </div>
-        {restorePreview && <p className="text-xs text-[#9A4307]">{restorePreview}</p>}
-      </div>
-
         <div className="flex justify-end">
           <button
             type="submit"
@@ -985,6 +922,9 @@ export const BusinessSettingsPage: React.FC = () => {
       </>
       )}
     </form>
+
+      {/* One-Click Local SQLite / JSON Cloud Backup & Restore */}
+      <BackupRestorePanel />
 
       {/* Removed Bills & Products (10-Day Recovery Bin — Owner Only) */}
       {isAdmin && (

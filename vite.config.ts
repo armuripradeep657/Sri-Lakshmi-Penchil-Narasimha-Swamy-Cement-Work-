@@ -12,7 +12,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.ico', 'icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'app-logo-hd.png', 'app-logo-watermark.png', 'sw-notifications.js', 'assets/aistudio/gemini_generated_video_3d755bb5_5caedd59.mp4'],
+        includeAssets: ['favicon.ico', 'icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'app-logo-hd.png', 'app-logo-watermark.png', 'sw-notifications.js', 'sql-wasm-browser.wasm', 'assets/aistudio/gemini_generated_video_3d755bb5_5caedd59.mp4'],
         manifest: {
           id: '/slp-cement-v2',
           name: 'Sri Lakshmi Penchil Narasimha Swamy Cement Work',
@@ -84,7 +84,7 @@ export default defineConfig(() => {
           cleanupOutdatedCaches: true,
           importScripts: ['/sw-notifications.js'],
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,webp,svg,woff,woff2,wasm}'],
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/__\//, /^\/manifest\.webmanifest$/],
           ignoreURLParametersMatching: [/^page$/, /^invoice$/, /^install$/, /^v$/],

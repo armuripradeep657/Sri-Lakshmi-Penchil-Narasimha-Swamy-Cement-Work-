@@ -292,9 +292,6 @@ export async function generateA4InvoicePdf(params: {
     doc.setTextColor(180, 83, 9);
     doc.setFont('helvetica', 'bold');
     doc.text(`Scan to Pay Due: Rs. ${bill.pendingBalance.toFixed(2)}`, 14, finalY + 39);
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(71, 85, 105);
-    doc.text(upi.upiId, 14, finalY + 43);
   } else {
     doc.setFillColor(236, 253, 245);
     doc.setDrawColor(110, 231, 183);
@@ -374,7 +371,7 @@ export async function loadFadedWatermarkDataUrl(
   }
 }
 
-async function loadMonochromeLogoDataUrl(src?: string): Promise<string | null> {
+async function loadColorLogoDataUrl(src?: string): Promise<string | null> {
   if (!src) return null;
   try {
     const img = new Image();
@@ -384,15 +381,13 @@ async function loadMonochromeLogoDataUrl(src?: string): Promise<string | null> {
       img.onerror = () => reject(new Error('Logo load failed'));
       img.src = src;
     });
-    const size = 96;
+    const size = 160;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, size, size);
-    ctx.filter = 'grayscale(100%) contrast(120%)';
+    ctx.clearRect(0, 0, size, size);
     ctx.drawImage(img, 0, 0, size, size);
     return canvas.toDataURL('image/png');
   } catch {
@@ -439,7 +434,7 @@ async function renderTeluguThermalReceiptCanvas(params: {
   const cx = widthPx / 2;
 
   if (resolvedLogoUrl) {
-    const logoData = await loadMonochromeLogoDataUrl(resolvedLogoUrl);
+    const logoData = await loadColorLogoDataUrl(resolvedLogoUrl);
     if (logoData) {
       const img = new Image();
       img.src = logoData;
@@ -599,7 +594,7 @@ async function renderTeluguThermalReceiptCanvas(params: {
   if (fCtx) {
     fCtx.fillStyle = '#FFFFFF';
     fCtx.fillRect(0, 0, finalCanvas.width, finalCanvas.height);
-    const wmData = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'te'), true, 0.14);
+    const wmData = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'te'), false, 0.14);
     if (wmData) {
       const wmImg = new Image();
       wmImg.src = wmData;
@@ -672,7 +667,7 @@ export async function generateThermalReceiptPdf(params: {
   const margin = 4;
   const contentWidth = widthMm - margin * 2;
   const resolvedLogoUrl = resolveBusinessLogoUrl(business.logoUrl, 'en');
-  const logoDataUrl = showLogo && resolvedLogoUrl ? await loadMonochromeLogoDataUrl(resolvedLogoUrl) : null;
+  const logoDataUrl = showLogo && resolvedLogoUrl ? await loadColorLogoDataUrl(resolvedLogoUrl) : null;
   const extraThermalRows =
     ((bill.labourCharge || 0) > 0 ? 1 : 0) + ((bill.autoCharge || 0) > 0 ? 1 : 0);
   const estHeight =
@@ -687,7 +682,7 @@ export async function generateThermalReceiptPdf(params: {
     format: [widthMm, estHeight],
   });
 
-  const thermalWm = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'en'), true, 0.14);
+  const thermalWm = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'en'), false, 0.14);
   let y = 7;
   const centerX = widthMm / 2;
   if (thermalWm) {

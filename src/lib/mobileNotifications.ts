@@ -2,7 +2,8 @@
  * Direct Mobile & Desktop OS Notification Dispatcher.
  * Delivers real-time billing, payment, approval, low-stock, and security alerts
  * straight to the user's mobile notification bar via Service Worker showNotification
- * (required for Android Chrome & iOS 16.4+ installed PWAs) with desktop fallback.
+ * (required for Android Chrome & iOS 16.4+ installed PWAs) with desktop fallback,
+ * app icon badging, gentle chime, and vibration feedback.
  */
 
 import { Language, NavPageId } from '../types/billing';
@@ -11,6 +12,7 @@ import { tr } from './i18n';
 export type MobileNotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
 
 const NOTIF_MUTED_KEY = 'slp_mobile_notif_muted_v1';
+const DELIVERED_IDS_KEY = 'slp_delivered_notif_ids_v1';
 const recentNotificationTags = new Map<string, number>();
 
 export function getMobileNotificationStatus(): MobileNotificationPermissionState {
@@ -20,6 +22,14 @@ export function getMobileNotificationStatus(): MobileNotificationPermissionState
   const perm = window.Notification.permission;
   if (perm === 'granted' || perm === 'denied') return perm;
   return 'default';
+}
+
+export function isEmbeddedPreviewIframe(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self !== window.top;
+  } catch {
+    return true;
+  }
 }
 
 export function isMobileNotificationMuted(): boolean {
@@ -53,10 +63,131 @@ export function isIosSafariNotStandalone(): boolean {
   return isIos && !standalone;
 }
 
+export function loadDeliveredNotificationIds(): Set<string> | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(DELIVERED_IDS_KEY);
+    if (!raw) return null;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr)) return null;
+    return new Set(arr.filter((v): v is string => typeof v === 'string'));
+  } catch {
+    return null;
+  }
+}
+
+export function saveDeliveredNotificationIds(ids: Set<string>): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const arr = Array.from(ids);
+    const trimmed = arr.length > 180 ? arr.slice(arr.length - 180) : arr;
+    localStorage.setItem(DELIVERED_IDS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage restriction
+  }
+}
+
+export function syncAppBadge(unreadCount: number): void {
+  try {
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (unreadCount > 0 && typeof nav.setAppBadge === 'function') {
+      void nav.setAppBadge(unreadCount).catch(() => {});
+    } else if (unreadCount <= 0 && typeof nav.clearAppBadge === 'function') {
+      void nav.clearAppBadge().catch(() => {});
+    }
+  } catch {
+    // unsupported browser
+  }
+}
+
+export function triggerNotificationFeedback(urgent = false): void {
+  if (!urgent && isMobileNotificationMuted()) return;
+
+  // Tactile mobile vibration (Android)
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(urgent ? [220, 90, 220, 90, 220] : [140, 70, 140]);
+    }
+  } catch {
+    // ignore
+  }
+
+  // Subtle Web Audio chime when foreground audio context is unlocked
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(urgent ? 880 : 740, now);
+    osc.frequency.exponentialRampToValueAtTime(urgent ? 1175 : 988, now + 0.14);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.3);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 450);
+  } catch {
+    // autoplay policy or unsupported audio context
+  }
+}
+
 function redactLockScreenPii(text: string): string {
   return text
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[protected email]')
     .replace(/\b(?:\+?91[\s-]?)?[6-9]\d{9}\b/g, (m) => `•••••••${m.slice(-3)}`);
+}
+
+async function getOrEnsureServiceWorkerRegistration(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return null;
+  }
+
+  try {
+    // 1. Fast path: already registered & active SW
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing && (existing.active || existing.waiting || existing.installing)) {
+      if (existing.active) return existing;
+    }
+
+    const allRegs = await navigator.serviceWorker.getRegistrations();
+    const activeReg = allRegs.find((r) => Boolean(r.active));
+    if (activeReg) return activeReg;
+
+    // 2. Wait briefly for VitePWA SW to become ready
+    const readyReg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (readyReg && readyReg.active) return readyReg;
+
+    // 3. Fallback: register lightweight notification worker directly so Android showNotification works
+    const fallbackReg = await navigator.serviceWorker.register('/sw-notifications.js', { scope: '/' });
+    if (fallbackReg.active) return fallbackReg;
+    const settled = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<ServiceWorkerRegistration | null>((resolve) =>
+        window.setTimeout(() => resolve(fallbackReg), 2500)
+      ),
+    ]);
+    return settled || fallbackReg;
+  } catch {
+    return null;
+  }
 }
 
 export interface DirectMobileNotificationPayload {
@@ -71,14 +202,11 @@ export interface DirectMobileNotificationPayload {
 /**
  * Sends a native notification directly to the mobile OS notification shade (or desktop tray).
  * Always prefers ServiceWorkerRegistration.showNotification so Android & iOS PWAs display
- * native system notifications with vibration and tap-to-open navigation.
+ * native system notifications with vibration, sound, and tap-to-open navigation.
  */
 export async function sendDirectMobileNotification(
   payload: DirectMobileNotificationPayload
 ): Promise<boolean> {
-  if (getMobileNotificationStatus() !== 'granted') {
-    return false;
-  }
   if (!payload.bypassMute && !payload.urgent && isMobileNotificationMuted()) {
     return false;
   }
@@ -86,14 +214,21 @@ export async function sendDirectMobileNotification(
   const now = Date.now();
   const tag = payload.tag || `slp_notif_${Math.floor(now / 5000)}`;
   const lastSent = recentNotificationTags.get(tag);
-  if (lastSent && now - lastSent < 15_000) {
+  if (lastSent && now - lastSent < 10_000) {
     return false;
   }
   recentNotificationTags.set(tag, now);
-  if (recentNotificationTags.size > 60) {
+  if (recentNotificationTags.size > 80) {
     for (const [k, ts] of recentNotificationTags.entries()) {
       if (now - ts > 60_000) recentNotificationTags.delete(k);
     }
+  }
+
+  // Trigger mobile vibration & gentle foreground chime
+  triggerNotificationFeedback(Boolean(payload.urgent));
+
+  if (getMobileNotificationStatus() !== 'granted') {
+    return false;
   }
 
   const safeTitle = payload.title.trim().slice(0, 96) || 'SLP Cement Work';
@@ -101,15 +236,18 @@ export async function sendDirectMobileNotification(
   const targetPage: NavPageId = payload.page || 'notifications';
   const targetUrl = `/?page=${encodeURIComponent(targetPage)}`;
 
-  const notifOptions: NotificationOptions & {
+  const fullOptions: NotificationOptions & {
     vibrate?: number[];
     renotify?: boolean;
+    timestamp?: number;
   } = {
     body: safeBody,
     icon: '/pwa-192x192.png?v=6',
     badge: '/pwa-192x192.png?v=6',
     tag,
-    renotify: Boolean(payload.urgent),
+    renotify: true,
+    silent: false,
+    timestamp: now,
     requireInteraction: Boolean(payload.urgent),
     vibrate: payload.urgent ? [240, 100, 240, 100, 240] : [160, 80, 160],
     data: {
@@ -118,25 +256,36 @@ export async function sendDirectMobileNotification(
     },
   };
 
-  // Preferred path: Active Service Worker (works on Android Chrome, Edge, iOS 16.4+ PWA, Desktop)
-  try {
-    if ('serviceWorker' in navigator) {
-      const reg = await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1500)),
-      ]);
-      if (reg && typeof reg.showNotification === 'function') {
-        await reg.showNotification(safeTitle, notifOptions);
+  const minimalOptions: NotificationOptions = {
+    body: safeBody,
+    icon: '/pwa-192x192.png?v=6',
+    tag,
+    data: {
+      url: targetUrl,
+      page: targetPage,
+    },
+  };
+
+  // Preferred path: Active Service Worker (required on Android Chrome, Edge, iOS 16.4+ PWA)
+  const reg = await getOrEnsureServiceWorkerRegistration();
+  if (reg && typeof reg.showNotification === 'function') {
+    try {
+      await reg.showNotification(safeTitle, fullOptions);
+      return true;
+    } catch {
+      try {
+        // Retry with minimal spec-safe options for stricter iOS Safari / WebKit versions
+        await reg.showNotification(safeTitle, minimalOptions);
         return true;
+      } catch {
+        // Fall through to window.Notification
       }
     }
-  } catch {
-    // Fall through to direct Notification API
   }
 
   // Fallback path: Desktop Window Notification API
   try {
-    const n = new window.Notification(safeTitle, notifOptions);
+    const n = new window.Notification(safeTitle, minimalOptions);
     n.onclick = () => {
       try {
         window.focus();
@@ -159,6 +308,8 @@ export async function requestMobileNotificationPermission(
     return 'unsupported';
   }
   try {
+    // Pre-warm service worker registration while requesting permission
+    void getOrEnsureServiceWorkerRegistration();
     const result = await window.Notification.requestPermission();
     const normalized: MobileNotificationPermissionState =
       result === 'granted' ? 'granted' : result === 'denied' ? 'denied' : 'default';

@@ -609,7 +609,7 @@ export const A4InvoicePreview: React.FC<{
   settings,
   products = [],
   qrDataUrl,
-  upiId,
+  upiId: _upiId,
   upiPayUri,
   phonePeUri,
   language = 'en',
@@ -817,7 +817,6 @@ export const A4InvoicePreview: React.FC<{
                     <div className="text-[#9A4307] mt-0.5">
                       {tr(language, 'Scan QR with PhonePe / GPay / Any UPI', 'ఫోన్‌పే / జీపే / ఏదైనా యూపీఐతో క్యూఆర్ స్కాన్ చేయండి')}
                     </div>
-                    {upiId && <div className="font-mono text-[#2D3138] mt-1">{upiId}</div>}
                   </div>
                 </div>
                 {upiPayUri && (
@@ -961,6 +960,7 @@ export const ThermalReceiptPreview: React.FC<{
   const custName = translateCustomerName(bill.customerName, language);
   const payMethod = translatePaymentMethod(bill.paymentMethod, language);
 
+  const thermalHeaderLogoUrl = resolveBusinessLogoUrl(business.logoUrl, language);
   const thermalBgLogoUrl = resolveWatermarkLogoUrl(business.logoUrl, language);
 
   return (
@@ -978,7 +978,7 @@ export const ThermalReceiptPreview: React.FC<{
             referrerPolicy="no-referrer"
             className={`${
               paperWidth === '58mm' ? 'w-36 h-36' : 'w-48 h-48'
-            } bg-transparent object-contain grayscale opacity-[0.15] mix-blend-multiply select-none`}
+            } bg-transparent object-contain opacity-[0.15] mix-blend-multiply select-none`}
           />
         </div>
       )}
@@ -986,10 +986,10 @@ export const ThermalReceiptPreview: React.FC<{
       <div className="text-center space-y-1 pb-2 border-b border-dashed border-slate-400">
         {(settings?.showThermalLogo ?? settings?.showLogo) !== false && (
           <img
-            src={thermalBgLogoUrl}
+            src={thermalHeaderLogoUrl}
             alt={bizName}
             referrerPolicy="no-referrer"
-            className="w-16 h-16 mx-auto bg-transparent object-contain grayscale"
+            className="w-16 h-16 mx-auto bg-transparent object-contain rounded-lg"
           />
         )}
         <div className="font-bold text-xs uppercase">{bizName}</div>
