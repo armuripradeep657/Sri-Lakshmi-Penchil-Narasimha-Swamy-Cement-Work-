@@ -16,6 +16,9 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  Volume1,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
@@ -27,6 +30,15 @@ import {
   requestMobileNotificationPermission,
   sendTestMobileNotification,
 } from '../lib/mobileNotifications';
+import {
+  getLowStockSoundVolume,
+  isLowStockSoundEnabled,
+  playLowStockAlertSound,
+  setLowStockSoundEnabled,
+  setLowStockSoundVolume,
+  subscribeLowStockSoundPref,
+  subscribeLowStockSoundVolume,
+} from '../lib/lowStockSound';
 import { emergencyPurgePersonalData, isSecureHttpsContext } from '../lib/securityGuard';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { ProductItemCounter } from '../components/ProductItemCounter';
@@ -109,7 +121,19 @@ export const BusinessSettingsPage: React.FC = () => {
   const [wipingLocalData, setWipingLocalData] = useState(false);
   const [mobileAlertStatus, setMobileAlertStatus] = useState(() => getMobileNotificationStatus());
   const [mobileAlertMsg, setMobileAlertMsg] = useState<string | null>(null);
+  const [audioChimesEnabled, setAudioChimesEnabled] = useState<boolean>(() => isLowStockSoundEnabled());
+  const [alarmVolume, setAlarmVolume] = useState<number>(() => getLowStockSoundVolume());
+  const [audioTestMsg, setAudioTestMsg] = useState<string | null>(null);
   const httpsActive = isSecureHttpsContext();
+
+  useEffect(() => {
+    const unsubPref = subscribeLowStockSoundPref(setAudioChimesEnabled);
+    const unsubVol = subscribeLowStockSoundVolume(setAlarmVolume);
+    return () => {
+      unsubPref();
+      unsubVol();
+    };
+  }, []);
 
   const pendingStockRequests = useMemo(
     () =>
@@ -579,6 +603,229 @@ export const BusinessSettingsPage: React.FC = () => {
                 {tr(language, 'Cancel', 'రద్దు')}
               </button>
             </div>
+          )}
+        </div>
+      </div>
+
+      {/* Low-Stock Sound Alarm & Audio Chimes Settings */}
+      <div className="rounded-xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EFEAE2] dark:border-slate-800 pb-3.5">
+          <div className="flex items-start gap-3 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
+                audioChimesEnabled && alarmVolume > 0
+                  ? 'bg-[#FDF3DF] dark:bg-amber-950/50 border-[#F0D9B5] dark:border-amber-800/60 text-[#9A4307] dark:text-amber-300'
+                  : 'bg-[#F3EDE5] dark:bg-slate-800 border-[#E5DDD3] dark:border-slate-700 text-[#8A8279]'
+              }`}
+            >
+              {!audioChimesEnabled || alarmVolume === 0 ? (
+                <VolumeX className="w-5 h-5" />
+              ) : alarmVolume < 50 ? (
+                <Volume1 className="w-5 h-5" />
+              ) : (
+                <Volume2 className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-bold text-[#0A2240] dark:text-white">
+                  {tr(language, 'Low-Stock Sound Alarm & Audio Chimes', 'తక్కువ స్టాక్ అలారం & ఆడియో చైమ్స్')}
+                </h3>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                    audioChimesEnabled && alarmVolume > 0
+                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200'
+                      : 'bg-slate-200 text-[#2D3138] dark:bg-slate-800 dark:text-slate-300'
+                  }`}
+                >
+                  {audioChimesEnabled && alarmVolume > 0
+                    ? `${tr(language, 'Active', 'ఆన్')} · ${alarmVolume}%`
+                    : tr(language, 'Muted', 'మ్యూట్')}
+                </span>
+              </div>
+              <p className="text-xs text-[#6D665E] dark:text-slate-400 mt-0.5 leading-relaxed">
+                {tr(
+                  language,
+                  'Customize the volume of low-stock and out-of-stock warning alarms, or enable/disable audio chimes on this device.',
+                  'తక్కువ స్టాక్ మరియు స్టాక్ అయిపోయిన అలారం శబ్ద పరిమాణాన్ని మార్చుకోండి లేదా ఈ పరికరంలో ఆడియో చైమ్స్‌ను ఆన్/ఆఫ్ చేయండి.'
+                )}
+              </p>
+            </div>
+          </div>
+
+          {/* Enable / Disable Audio Chimes Switch */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <span className="text-xs font-semibold text-[#0A2240] dark:text-slate-200">
+              {audioChimesEnabled
+                ? tr(language, 'Audio Chimes ON', 'ఆడియో చైమ్స్ ఆన్')
+                : tr(language, 'Audio Chimes OFF', 'ఆడియో చైమ్స్ ఆఫ్')}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={audioChimesEnabled}
+              aria-label={tr(language, 'Enable or disable audio chimes', 'ఆడియో చైమ్స్ ఆన్ లేదా ఆఫ్ చేయండి')}
+              onClick={() => {
+                const next = !audioChimesEnabled;
+                setAudioChimesEnabled(next);
+                setLowStockSoundEnabled(next);
+                setAudioTestMsg(null);
+                if (next) {
+                  const targetVol = alarmVolume === 0 ? 75 : alarmVolume;
+                  if (alarmVolume === 0) {
+                    setAlarmVolume(targetVol);
+                    setLowStockSoundVolume(targetVol);
+                  }
+                  void playLowStockAlertSound({ severity: 'low', force: true, volume: targetVol });
+                }
+              }}
+              className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors ${
+                audioChimesEnabled
+                  ? 'bg-[#16A34A] border-[#15803D]'
+                  : 'bg-slate-300 dark:bg-slate-700 border-slate-400/50 dark:border-slate-600'
+              }`}
+            >
+              <span
+                className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  audioChimesEnabled ? 'translate-x-6' : 'translate-x-1'
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
+        {/* Alarm Volume Slider & Quick Presets */}
+        <div
+          className={`rounded-xl border border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950 p-4 space-y-3 transition-opacity ${
+            audioChimesEnabled ? 'opacity-100' : 'opacity-65'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <label
+              htmlFor="low-stock-alarm-volume"
+              className="font-semibold text-[#0A2240] dark:text-white flex items-center gap-1.5"
+            >
+              <Volume2 className="w-3.5 h-3.5 text-[#9A4307]" />
+              {tr(language, 'Low-Stock Alarm Volume', 'తక్కువ స్టాక్ అలారం శబ్దం')}
+            </label>
+            <span className="font-mono font-bold text-[#0A2240] dark:text-amber-300 px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-700">
+              {alarmVolume}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <VolumeX className="w-4 h-4 text-[#8A8279] shrink-0" />
+            <input
+              id="low-stock-alarm-volume"
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={alarmVolume}
+              onChange={(e) => {
+                const nextVol = setLowStockSoundVolume(Number(e.target.value));
+                setAlarmVolume(nextVol);
+              }}
+              onPointerUp={() => {
+                if (audioChimesEnabled && alarmVolume > 0) {
+                  void playLowStockAlertSound({ severity: 'low', force: true, volume: alarmVolume });
+                }
+              }}
+              className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-[#E5DDD3] dark:bg-slate-800 accent-[#0A2240] dark:accent-amber-400"
+            />
+            <Volume2 className="w-4 h-4 text-[#0A2240] dark:text-amber-400 shrink-0" />
+          </div>
+
+          {/* Quick volume presets + test buttons */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { val: 25, label: tr(language, '25% Quiet', '25% తక్కువ') },
+                { val: 50, label: tr(language, '50% Medium', '50% మధ్యస్థం') },
+                { val: 75, label: tr(language, '75% Loud', '75% ఎక్కువ') },
+                { val: 100, label: tr(language, '100% Max', '100% పూర్తి') },
+              ].map((preset) => (
+                <button
+                  key={preset.val}
+                  type="button"
+                  onClick={() => {
+                    const nextVol = setLowStockSoundVolume(preset.val);
+                    setAlarmVolume(nextVol);
+                    if (!audioChimesEnabled) {
+                      setAudioChimesEnabled(true);
+                      setLowStockSoundEnabled(true);
+                    }
+                    void playLowStockAlertSound({ severity: 'low', force: true, volume: nextVol });
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                    alarmVolume === preset.val
+                      ? 'bg-[#0A2240] text-white border-[#0A2240]'
+                      : 'bg-white dark:bg-slate-900 text-[#6D665E] dark:text-slate-300 border-[#E5DDD3] dark:border-slate-700 hover:bg-[#F3EDE5] dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={alarmVolume === 0}
+                onClick={async () => {
+                  const ok = await playLowStockAlertSound({
+                    severity: 'low',
+                    force: true,
+                    volume: alarmVolume,
+                  });
+                  setAudioTestMsg(
+                    ok
+                      ? tr(language, `Played low-stock chime at ${alarmVolume}% volume.`, `${alarmVolume}% శబ్దంతో తక్కువ స్టాక్ చైమ్ ప్లే అయింది.`)
+                      : tr(language, 'Audio playback was blocked by the browser. Tap again to unlock sound.', 'బ్రౌజర్ శబ్దాన్ని నిరోధించింది. మళ్లీ నొక్కండి.')
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0A2240] hover:bg-[#13325B] text-white text-xs font-semibold disabled:opacity-40 transition"
+              >
+                <Volume2 className="w-3.5 h-3.5 text-amber-300" />
+                {tr(language, 'Test Low-Stock Chime', 'తక్కువ స్టాక్ శబ్దం పరీక్షించు')}
+              </button>
+              <button
+                type="button"
+                disabled={alarmVolume === 0}
+                onClick={async () => {
+                  const ok = await playLowStockAlertSound({
+                    severity: 'critical',
+                    force: true,
+                    volume: alarmVolume,
+                  });
+                  setAudioTestMsg(
+                    ok
+                      ? tr(language, `Played out-of-stock alarm at ${alarmVolume}% volume.`, `${alarmVolume}% శబ్దంతో అవుట్ ఆఫ్ స్టాక్ అలారం ప్లే అయింది.`)
+                      : tr(language, 'Audio playback was blocked by the browser. Tap again to unlock sound.', 'బ్రౌజర్ శబ్దాన్ని నిరోధించింది. మళ్లీ నొక్కండి.')
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#F0D9B5] dark:border-amber-800/60 bg-[#FDF3DF] dark:bg-amber-950/40 text-[#9A4307] dark:text-amber-300 hover:bg-[#FCE8C3] text-xs font-semibold disabled:opacity-40 transition"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                {tr(language, 'Test Urgent Alarm', 'అత్యవసర అలారం పరీక్షించు')}
+              </button>
+            </div>
+          </div>
+
+          {!audioChimesEnabled && (
+            <p className="text-[11px] text-[#9A4307] dark:text-amber-300 font-medium">
+              {tr(
+                language,
+                'Audio chimes are currently disabled. Turn on the switch above to hear automatic low-stock and notification chimes.',
+                'ఆడియో చైమ్స్ ప్రస్తుతం ఆఫ్‌లో ఉన్నాయి. ఆటోమేటిక్ అలారం శబ్దం కోసం పై స్విచ్‌ను ఆన్ చేయండి.'
+              )}
+            </p>
+          )}
+
+          {audioTestMsg && (
+            <p className="text-[11px] text-[#15803D] dark:text-emerald-400 font-medium">
+              {audioTestMsg}
+            </p>
           )}
         </div>
       </div>

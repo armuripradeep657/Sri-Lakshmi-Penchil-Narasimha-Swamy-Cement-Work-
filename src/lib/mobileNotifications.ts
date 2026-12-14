@@ -8,6 +8,11 @@
 
 import { Language, NavPageId } from '../types/billing';
 import { tr } from './i18n';
+import {
+  getLowStockSoundVolume,
+  isLowStockSoundEnabled,
+  volumePercentToGainScale,
+} from './lowStockSound';
 
 export type MobileNotificationPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
 
@@ -115,7 +120,11 @@ export function triggerNotificationFeedback(urgent = false): void {
     // ignore
   }
 
-  // Subtle Web Audio chime when foreground audio context is unlocked
+  // Subtle Web Audio chime when audio chimes are enabled and volume > 0
+  if (!isLowStockSoundEnabled()) return;
+  const gainScale = volumePercentToGainScale(getLowStockSoundVolume());
+  if (gainScale <= 0) return;
+
   try {
     const AudioCtx =
       window.AudioContext ||
@@ -128,11 +137,12 @@ export function triggerNotificationFeedback(urgent = false): void {
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
+    const peak = Math.max(0.002, Math.min(0.28, 0.08 * gainScale));
     osc.type = 'sine';
     osc.frequency.setValueAtTime(urgent ? 880 : 740, now);
     osc.frequency.exponentialRampToValueAtTime(urgent ? 1175 : 988, now + 0.14);
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.08, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(peak, now + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.28);
     osc.connect(gain);
     gain.connect(ctx.destination);

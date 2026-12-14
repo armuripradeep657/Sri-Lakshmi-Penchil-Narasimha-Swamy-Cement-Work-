@@ -342,6 +342,117 @@ export function parseVariants(variantsSummary?: string): ProductVariant[] {
     .filter((v): v is ProductVariant => v !== null);
 }
 
+export function serializeVariants(variants: ProductVariant[]): string {
+  return variants
+    .map((v) => {
+      const cleanLabel = v.label.replace(/[:|]/g, '').trim();
+      const price = Math.max(0, Math.round((Number(v.price) || 0) * 100) / 100);
+      if (!cleanLabel || !Number.isFinite(price)) return null;
+      return `${cleanLabel}:${price}`;
+    })
+    .filter((s): s is string => Boolean(s))
+    .join('|')
+    .slice(0, 1000);
+}
+
+export function parseVariantStocks(variantStocksSummary?: string): Record<string, number> {
+  const result: Record<string, number> = {};
+  if (!variantStocksSummary || typeof variantStocksSummary !== 'string') return result;
+  for (const part of variantStocksSummary.split('|')) {
+    const colonIdx = part.lastIndexOf(':');
+    if (colonIdx <= 0) continue;
+    const label = part.slice(0, colonIdx).trim();
+    const qty = Number(part.slice(colonIdx + 1).trim());
+    if (!label || !Number.isFinite(qty)) continue;
+    result[label] = Math.round(qty * 100) / 100;
+  }
+  return result;
+}
+
+export function serializeVariantStocks(stockMap: Record<string, number>): string {
+  return Object.entries(stockMap)
+    .map(([label, qty]) => {
+      const cleanLabel = label.replace(/[:|]/g, '').trim();
+      const numQty = Number(qty);
+      if (!cleanLabel || !Number.isFinite(numQty)) return null;
+      return `${cleanLabel}:${Math.round(numQty * 100) / 100}`;
+    })
+    .filter((s): s is string => Boolean(s))
+    .join('|')
+    .slice(0, 1500);
+}
+
+export function hasVariantStocks(variantStocksSummary?: string): boolean {
+  return Object.keys(parseVariantStocks(variantStocksSummary)).length > 0;
+}
+
+export function findVariantStockKey(stockMap: Record<string, number>, variantLabel?: string): string | null {
+  const target = (variantLabel || '').trim();
+  if (!target) return null;
+  if (Object.prototype.hasOwnProperty.call(stockMap, target)) return target;
+  const lower = target.toLowerCase();
+  const match = Object.keys(stockMap).find((k) => k.trim().toLowerCase() === lower);
+  return match || null;
+}
+
+export function getVariantStock(
+  product: { stock?: number; variantStocksSummary?: string } | null | undefined,
+  variantLabel?: string
+): number | null {
+  if (!product || !variantLabel || !variantLabel.trim()) return null;
+  const map = parseVariantStocks(product.variantStocksSummary);
+  const key = findVariantStockKey(map, variantLabel);
+  if (!key) return null;
+  return map[key];
+}
+
+export function computeVariantStockUpdate(params: {
+  currentTotalStock: number;
+  currentVariantStocksSummary?: string;
+  variantLabel: string;
+  quantity: number;
+  mode: 'add' | 'set';
+}): {
+  nextVariantStocksSummary: string;
+  nextTotalStock: number;
+  prevSizeStock: number;
+  nextSizeStock: number;
+  delta: number;
+} {
+  const cleanLabel = params.variantLabel.replace(/[:|]/g, '').trim();
+  const map = parseVariantStocks(params.currentVariantStocksSummary);
+  const existingKey = findVariantStockKey(map, cleanLabel);
+  const keyToUse = existingKey || cleanLabel;
+  const hadAnyTracked = Object.keys(map).length > 0;
+  const prevSizeStock = existingKey ? map[existingKey] : 0;
+  const safeQty = Number.isFinite(params.quantity) ? Math.round(params.quantity * 100) / 100 : 0;
+  const nextSizeStock =
+    params.mode === 'set'
+      ? Math.round(safeQty * 100) / 100
+      : Math.round((prevSizeStock + safeQty) * 100) / 100;
+  const delta = Math.round((nextSizeStock - prevSizeStock) * 100) / 100;
+
+  map[keyToUse] = nextSizeStock;
+  const nextVariantStocksSummary = serializeVariantStocks(map);
+  const sumOfTracked = Math.round(
+    Object.values(map).reduce((sum, v) => sum + (Number.isFinite(v) ? v : 0), 0) * 100
+  ) / 100;
+
+  // When size stocks are explicitly set/added by owner or already tracked, keep total stock synced to the sum of tracked sizes
+  const nextTotalStock =
+    params.mode === 'set' || hadAnyTracked
+      ? sumOfTracked
+      : Math.max(sumOfTracked, Math.round((Number(params.currentTotalStock || 0) + delta) * 100) / 100);
+
+  return {
+    nextVariantStocksSummary,
+    nextTotalStock,
+    prevSizeStock,
+    nextSizeStock,
+    delta,
+  };
+}
+
 const verifiedAdminUidsThisSession = new Set<string>();
 
 async function ensureBootAdminRecords(adminUid: string, adminEmail: string, adminName: string): Promise<void> {

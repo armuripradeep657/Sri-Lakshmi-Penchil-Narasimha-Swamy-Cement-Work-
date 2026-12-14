@@ -25,10 +25,27 @@ export async function apiFetch(input: string, init: RequestInit = {}): Promise<R
     // Allow graceful fallback if token refresh fails offline
   }
 
-  const response = await fetch(input, {
+  let response = await fetch(input, {
     ...init,
     headers,
   });
+
+  // If the cached ID token just expired, force-refresh once and retry seamlessly
+  if (response.status === 401 && auth.currentUser) {
+    try {
+      const freshToken = await auth.currentUser.getIdToken(true);
+      if (freshToken) {
+        const retryHeaders = new Headers(headers);
+        retryHeaders.set('Authorization', `Bearer ${freshToken}`);
+        response = await fetch(input, {
+          ...init,
+          headers: retryHeaders,
+        });
+      }
+    } catch {
+      // Keep original 401 response
+    }
+  }
 
   if (response.status === 403 || response.status === 429) {
     try {

@@ -43,7 +43,15 @@ import {
   toFirebaseAuthPassword,
   usernameToSyntheticEmail,
 } from '../lib/mpinCrypto';
-import { BOOT_ADMIN_EMAILS, DEFAULT_BUSINESS_ID, isBootAdminEmail } from '../lib/seedData';
+import {
+  BOOT_ADMIN_EMAILS,
+  computeVariantStockUpdate,
+  DEFAULT_BUSINESS_ID,
+  hasVariantStocks,
+  isBootAdminEmail,
+  parseVariants,
+  serializeVariants,
+} from '../lib/seedData';
 import { generateUniqueMixedBarcode } from '../lib/barcodeAndBillImage';
 import { useAuth } from './AuthContext';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
@@ -202,7 +210,7 @@ const PRODUCT_ALLOWED_KEYS = new Set([
   'id', 'businessId', 'ownerUid', 'authorizedUids', 'authorizedEmails',
   'productCode', 'name', 'nameTe', 'category', 'barcode', 'purchasePrice',
   'sellingPrice', 'stock', 'lowStockThreshold', 'taxRate', 'unit',
-  'variantsSummary', 'imageUrl', 'description', 'isDeleted', 'deletedAt',
+  'variantsSummary', 'variantStocksSummary', 'imageUrl', 'description', 'isDeleted', 'deletedAt',
   'deletedAtMs', 'deleteExpiresAtMs', 'deletedByUid', 'deletedByName',
   'createdAt', 'updatedAt',
 ]);
@@ -422,7 +430,26 @@ interface BillingDataContextValue {
   deleteProduct: (productId: string) => Promise<void>;
   restoreDeletedProduct: (productId: string) => Promise<void>;
   permanentlyDeleteProduct: (productId: string) => Promise<void>;
-  adjustStockAtomic: (productId: string, quantityChange: number, type: 'restock' | 'adjustment' | 'return', note: string) => Promise<void>;
+  adjustStockAtomic: (
+    productId: string,
+    quantityChange: number,
+    type: 'restock' | 'adjustment' | 'return',
+    note: string,
+    options?: { variantLabel?: string; mode?: 'add' | 'set'; exactQuantity?: number }
+  ) => Promise<void>;
+  addItemSizeStockAtomic: (params: {
+    existingProductId?: string;
+    newItemName?: string;
+    newItemCategory?: string;
+    newItemUnit?: string;
+    sizeLabel: string;
+    sellingPrice?: number;
+    purchasePrice?: number;
+    lowStockThreshold?: number;
+    quantity: number;
+    mode: 'add' | 'set';
+    note?: string;
+  }) => Promise<{ productId: string; productName: string; sizeLabel: string; newSizeStock: number; newTotalStock: number }>;
   saveCategory: (name: string, nameTe?: string, id?: string) => Promise<void>;
   saveCustomer: (customer: Partial<Customer> & { name: string }) => Promise<string>;
   saveLabourWork: (entry: {
@@ -1399,15 +1426,23 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               });
             }
 
+            const syncProdAgg = new Map<
+              string,
+              { totalQty: number; variantDeltas: Map<string, number> }
+            >();
             for (const delta of op.stockDeltas) {
-              opsToCommit.push({
-                type: 'update',
-                ref: doc(db, 'products', delta.productId),
-                data: {
-                  stock: increment(-delta.quantity),
-                  updatedAt: serverTimestamp(),
-                },
-              });
+              const cur = syncProdAgg.get(delta.productId) || {
+                totalQty: 0,
+                variantDeltas: new Map<string, number>(),
+              };
+              cur.totalQty += delta.quantity;
+              const vLbl = (delta.variantLabel || '').trim();
+              if (vLbl) {
+                cur.variantDeltas.set(vLbl, (cur.variantDeltas.get(vLbl) || 0) + delta.quantity);
+              }
+              syncProdAgg.set(delta.productId, cur);
+
+              const cleanVariantLabel = (delta.variantLabel || '').trim().slice(0, 80);
               opsToCommit.push({
                 type: 'set',
                 ref: doc(db, 'inventoryTransactions', delta.invTxId),
@@ -1419,13 +1454,14 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                   authorizedEmails,
                   productId: delta.productId,
                   productName: delta.productName,
+                  ...(cleanVariantLabel ? { variantLabel: cleanVariantLabel } : {}),
                   type: 'sale',
                   quantityChange: -delta.quantity,
                   previousStock: delta.prevStock,
                   newStock: delta.nextStock,
                   billId: op.bill.id,
                   billNumber: op.bill.billNumber,
-                  note: `Sold offline via ${op.bill.billNumber} (synced)`,
+                  note: `Sold offline via ${op.bill.billNumber}${cleanVariantLabel ? ` (${cleanVariantLabel})` : ''} (synced)`.slice(0, 300),
                   createdByUid: firebaseUid,
                   createdAt: serverTimestamp(),
                 },
@@ -1453,6 +1489,35 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 });
               }
             }
+
+            syncProdAgg.forEach((agg, prodId) => {
+              const cachedProd = products.find((p) => p.id === prodId);
+              const prodPatch: Record<string, unknown> = {
+                stock: increment(-agg.totalQty),
+                updatedAt: serverTimestamp(),
+              };
+              if (cachedProd && hasVariantStocks(cachedProd.variantStocksSummary) && agg.variantDeltas.size > 0) {
+                let runningSummary = cachedProd.variantStocksSummary || '';
+                let runningTotal = Number(cachedProd.stock || 0);
+                agg.variantDeltas.forEach((qtySold, vLbl) => {
+                  const res = computeVariantStockUpdate({
+                    currentVariantStocksSummary: runningSummary,
+                    currentTotalStock: runningTotal,
+                    variantLabel: vLbl,
+                    quantity: -qtySold,
+                    mode: 'add',
+                  });
+                  runningSummary = res.nextVariantStocksSummary;
+                  runningTotal = res.nextTotalStock;
+                });
+                prodPatch.variantStocksSummary = runningSummary;
+              }
+              opsToCommit.push({
+                type: 'update',
+                ref: doc(db, 'products', prodId),
+                data: prodPatch,
+              });
+            });
 
             opsToCommit.push({
               type: 'set',
@@ -1773,11 +1838,23 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             data: billNotif,
           });
 
+          const billProdAgg = new Map<
+            string,
+            {
+              prod: Product;
+              totalQty: number;
+              runningStock: number;
+              runningVariantSummary: string;
+              hasTrackedVariants: boolean;
+            }
+          >();
+
           for (let i = 0; i < payload.items.length; i++) {
             const rawItem = payload.items[i];
             const calcItem = calcData.items[i];
             const itemId = generateSafeId('bi');
             const safeProductId = sanitizeSafeDocId(rawItem.productId, 'custom');
+            const cleanVariantLabel = (rawItem.variantLabel || '').trim().slice(0, 80);
             ops.push({
               type: 'set',
               ref: doc(db, 'billItems', itemId),
@@ -1792,7 +1869,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 productId: safeProductId,
                 productCode: (rawItem.productCode || '').slice(0, 40),
                 productName: (rawItem.productName || 'Item').trim().slice(0, 160),
-                variantLabel: (rawItem.variantLabel || '').slice(0, 80),
+                variantLabel: cleanVariantLabel,
                 barcode: (rawItem.barcode || '').slice(0, 80),
                 imageUrl: rawItem.imageUrl && rawItem.imageUrl.length <= 2000 ? rawItem.imageUrl : '',
                 quantity: calcItem.quantity,
@@ -1807,16 +1884,37 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
             const cachedProd = products.find((p) => p.id === rawItem.productId && !p.isDeleted);
             if (cachedProd && isSafeDocId(cachedProd.id)) {
-              const prevStock = Number(cachedProd.stock || 0);
+              let agg = billProdAgg.get(cachedProd.id);
+              if (!agg) {
+                agg = {
+                  prod: cachedProd,
+                  totalQty: 0,
+                  runningStock: Number(cachedProd.stock || 0),
+                  runningVariantSummary: cachedProd.variantStocksSummary || '',
+                  hasTrackedVariants: hasVariantStocks(cachedProd.variantStocksSummary),
+                };
+                billProdAgg.set(cachedProd.id, agg);
+              }
+              const prevStock = agg.runningStock;
               const nextStock = prevStock - calcItem.quantity;
-              ops.push({
-                type: 'update',
-                ref: doc(db, 'products', cachedProd.id),
-                data: {
-                  stock: increment(-calcItem.quantity),
-                  updatedAt: serverTimestamp(),
-                },
-              });
+              agg.totalQty += calcItem.quantity;
+              agg.runningStock = nextStock;
+
+              let txPrev = prevStock;
+              let txNext = nextStock;
+              if (agg.hasTrackedVariants && cleanVariantLabel) {
+                const vRes = computeVariantStockUpdate({
+                  currentVariantStocksSummary: agg.runningVariantSummary,
+                  currentTotalStock: prevStock,
+                  variantLabel: cleanVariantLabel,
+                  quantity: -calcItem.quantity,
+                  mode: 'add',
+                });
+                agg.runningVariantSummary = vRes.nextVariantStocksSummary;
+                txPrev = vRes.prevSizeStock;
+                txNext = vRes.nextSizeStock;
+              }
+
               const invTxId = generateSafeId('itx');
               ops.push({
                 type: 'set',
@@ -1829,44 +1927,60 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                   authorizedEmails: safeAuthorizedEmails,
                   productId: cachedProd.id,
                   productName: (rawItem.productName || cachedProd.name || 'Product').trim().slice(0, 160),
+                  ...(cleanVariantLabel ? { variantLabel: cleanVariantLabel } : {}),
                   type: 'sale',
                   quantityChange: -calcItem.quantity,
-                  previousStock: prevStock,
-                  newStock: nextStock,
+                  previousStock: txPrev,
+                  newStock: txNext,
                   billId,
                   billNumber: safeBillNo,
-                  note: `${offlineMode ? 'Sold offline via' : 'Sold via'} ${safeBillNo}`.slice(0, 300),
+                  note: `${offlineMode ? 'Sold offline via' : 'Sold via'} ${safeBillNo}${cleanVariantLabel ? ` (${cleanVariantLabel})` : ''}`.slice(0, 300),
                   createdByUid: effectiveUid,
                   createdAt: serverTimestamp(),
                 },
               });
-
-              const threshold = Number(cachedProd.lowStockThreshold ?? 10);
-              if (nextStock <= threshold) {
-                const lowNotifId = generateSafeId('notif');
-                ops.push({
-                  type: 'set',
-                  ref: doc(db, 'notifications', lowNotifId),
-                  data: {
-                    id: lowNotifId,
-                    businessId,
-                    ownerUid: safeOwnerUid,
-                    authorizedUids: safeAuthorizedUids,
-                    authorizedEmails: safeAuthorizedEmails,
-                    title: `Low Stock Alert: ${rawItem.productName}`.slice(0, 160),
-                    message: `Remaining stock is ${nextStock} ${cachedProd.unit || 'units'} after ${safeBillNo}.`.slice(0, 400),
-                    type: 'low_stock',
-                    relatedRecordType: 'product',
-                    relatedRecordId: cachedProd.id,
-                    billNumber: safeBillNo,
-                    creatorName,
-                    isRead: false,
-                    createdAt: serverTimestamp(),
-                  },
-                });
-              }
             }
           }
+
+          billProdAgg.forEach((agg, prodId) => {
+            const prodUpdate: Record<string, unknown> = {
+              stock: increment(-agg.totalQty),
+              updatedAt: serverTimestamp(),
+            };
+            if (agg.hasTrackedVariants) {
+              prodUpdate.variantStocksSummary = agg.runningVariantSummary;
+            }
+            ops.push({
+              type: 'update',
+              ref: doc(db, 'products', prodId),
+              data: prodUpdate,
+            });
+
+            const threshold = Number(agg.prod.lowStockThreshold ?? 10);
+            if (agg.runningStock <= threshold) {
+              const lowNotifId = generateSafeId('notif');
+              ops.push({
+                type: 'set',
+                ref: doc(db, 'notifications', lowNotifId),
+                data: {
+                  id: lowNotifId,
+                  businessId,
+                  ownerUid: safeOwnerUid,
+                  authorizedUids: safeAuthorizedUids,
+                  authorizedEmails: safeAuthorizedEmails,
+                  title: `Low Stock Alert: ${agg.prod.name}`.slice(0, 160),
+                  message: `Remaining stock is ${agg.runningStock} ${agg.prod.unit || 'units'} after ${safeBillNo}.`.slice(0, 400),
+                  type: 'low_stock',
+                  relatedRecordType: 'product',
+                  relatedRecordId: prodId,
+                  billNumber: safeBillNo,
+                  creatorName,
+                  isRead: false,
+                  createdAt: serverTimestamp(),
+                },
+              });
+            }
+          });
 
           const auditId = generateSafeId('aud');
           ops.push({
@@ -2160,9 +2274,11 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               const prevStock = Number(cachedProd.stock || 0);
               const nextStock = prevStock - calcItem.quantity;
               const threshold = Number(cachedProd.lowStockThreshold ?? 10);
+              const cleanVariantLabel = (rawItem.variantLabel || '').trim().slice(0, 80);
               stockDeltas.push({
                 productId: rawItem.productId,
                 productName: rawItem.productName,
+                ...(cleanVariantLabel ? { variantLabel: cleanVariantLabel } : {}),
                 quantity: calcItem.quantity,
                 unit: cachedProd.unit || 'units',
                 lowStockThreshold: threshold,
@@ -2287,11 +2403,38 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           }
           if (stockDeltas.length > 0) {
             setRawProducts((prev) => {
-              const deltaByProd = new Map<string, number>();
-              stockDeltas.forEach((d) => deltaByProd.set(d.productId, (deltaByProd.get(d.productId) || 0) + d.quantity));
+              const deltaByProd = new Map<string, OfflineStockDelta[]>();
+              stockDeltas.forEach((d) => {
+                const list = deltaByProd.get(d.productId) || [];
+                list.push(d);
+                deltaByProd.set(d.productId, list);
+              });
               const next = prev.map((p) => {
-                const qty = deltaByProd.get(p.id) || 0;
-                return qty ? { ...p, stock: Number(p.stock || 0) - qty } : p;
+                const list = deltaByProd.get(p.id);
+                if (!list || list.length === 0) return p;
+                let totalDeduct = 0;
+                let nextVarSummary = p.variantStocksSummary || '';
+                const tracked = hasVariantStocks(p.variantStocksSummary);
+                let runningTotal = Number(p.stock || 0);
+                for (const d of list) {
+                  totalDeduct += d.quantity;
+                  if (tracked && d.variantLabel) {
+                    const res = computeVariantStockUpdate({
+                      currentVariantStocksSummary: nextVarSummary,
+                      currentTotalStock: runningTotal,
+                      variantLabel: d.variantLabel,
+                      quantity: -d.quantity,
+                      mode: 'add',
+                    });
+                    nextVarSummary = res.nextVariantStocksSummary;
+                    runningTotal = res.nextTotalStock;
+                  }
+                }
+                return {
+                  ...p,
+                  stock: Number(p.stock || 0) - totalDeduct,
+                  ...(tracked ? { variantStocksSummary: nextVarSummary } : {}),
+                };
               });
               writeFastCollectionCache(businessId, 'products', next);
               return next;
@@ -2815,18 +2958,49 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           });
         }
 
-        // Restock items
+        // Restock items (aggregated per product so multi-size bills restore cleanly)
+        const cancelProdAgg = new Map<
+          string,
+          {
+            runningStock: number;
+            runningVariantSummary: string;
+            hasTrackedVariants: boolean;
+          }
+        >();
         for (let i = 0; i < itemsForBill.length; i++) {
           const item = itemsForBill[i];
           const snap = prodSnaps[i];
           if (snap.exists()) {
             const p = snap.data() as Product;
-            const prevStock = Number(p.stock || 0);
+            let agg = cancelProdAgg.get(item.productId);
+            if (!agg) {
+              agg = {
+                runningStock: Number(p.stock || 0),
+                runningVariantSummary: p.variantStocksSummary || '',
+                hasTrackedVariants: hasVariantStocks(p.variantStocksSummary),
+              };
+              cancelProdAgg.set(item.productId, agg);
+            }
+            const prevStock = agg.runningStock;
             const nextStock = prevStock + item.quantity;
-            tx.update(doc(db, 'products', item.productId), {
-              stock: nextStock,
-              updatedAt: serverTimestamp(),
-            });
+            agg.runningStock = nextStock;
+
+            const cleanVariantLabel = (item.variantLabel || '').trim().slice(0, 80);
+            let txPrev = prevStock;
+            let txNext = nextStock;
+            if (agg.hasTrackedVariants && cleanVariantLabel) {
+              const vRes = computeVariantStockUpdate({
+                currentVariantStocksSummary: agg.runningVariantSummary,
+                currentTotalStock: prevStock,
+                variantLabel: cleanVariantLabel,
+                quantity: item.quantity,
+                mode: 'add',
+              });
+              agg.runningVariantSummary = vRes.nextVariantStocksSummary;
+              txPrev = vRes.prevSizeStock;
+              txNext = vRes.nextSizeStock;
+            }
+
             const txId = generateSafeId('itx');
             tx.set(doc(db, 'inventoryTransactions', txId), {
               id: txId,
@@ -2836,18 +3010,29 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               authorizedEmails: accessContext.authorizedEmails,
               productId: item.productId,
               productName: item.productName,
+              ...(cleanVariantLabel ? { variantLabel: cleanVariantLabel } : {}),
               type: 'return',
               quantityChange: item.quantity,
-              previousStock: prevStock,
-              newStock: nextStock,
+              previousStock: txPrev,
+              newStock: txNext,
               billId,
               billNumber: billData.billNumber,
-              note: `Restocked from cancelled bill ${billData.billNumber}`.slice(0, 300),
+              note: `Restocked from cancelled bill ${billData.billNumber}${cleanVariantLabel ? ` (${cleanVariantLabel})` : ''}`.slice(0, 300),
               createdByUid: auth.currentUser?.uid || actorUser.uid,
               createdAt: serverTimestamp(),
             });
           }
         }
+        cancelProdAgg.forEach((agg, prodId) => {
+          const patch: Record<string, unknown> = {
+            stock: agg.runningStock,
+            updatedAt: serverTimestamp(),
+          };
+          if (agg.hasTrackedVariants) {
+            patch.variantStocksSummary = agg.runningVariantSummary;
+          }
+          tx.update(doc(db, 'products', prodId), patch);
+        });
 
         if (custSnap && custSnap.exists() && billData.customerId) {
           const cData = custSnap.data() as Customer;
@@ -3117,16 +3302,30 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const editorName = userAccount.displayName || actorUser.email || 'Admin';
       const oldItems = billItems.filter((bi) => bi.billId === payload.billId);
       const oldQtyByProd = new Map<string, number>();
+      const oldVariantQtyByProd = new Map<string, Map<string, number>>();
       oldItems.forEach((oi) => {
         oldQtyByProd.set(oi.productId, (oldQtyByProd.get(oi.productId) || 0) + Number(oi.quantity || 0));
+        const vLbl = (oi.variantLabel || '').trim();
+        if (vLbl) {
+          const vMap = oldVariantQtyByProd.get(oi.productId) || new Map<string, number>();
+          vMap.set(vLbl, (vMap.get(vLbl) || 0) + Number(oi.quantity || 0));
+          oldVariantQtyByProd.set(oi.productId, vMap);
+        }
       });
       const newQtyByProd = new Map<string, { qty: number; name: string }>();
+      const newVariantQtyByProd = new Map<string, Map<string, number>>();
       payload.items.forEach((ni) => {
         const prev = newQtyByProd.get(ni.productId);
         newQtyByProd.set(ni.productId, {
           qty: (prev?.qty || 0) + Number(ni.quantity || 0),
           name: ni.productName,
         });
+        const vLbl = (ni.variantLabel || '').trim();
+        if (vLbl) {
+          const vMap = newVariantQtyByProd.get(ni.productId) || new Map<string, number>();
+          vMap.set(vLbl, (vMap.get(vLbl) || 0) + Number(ni.quantity || 0));
+          newVariantQtyByProd.set(ni.productId, vMap);
+        }
       });
 
       const affectedProdIds = Array.from(new Set([...oldQtyByProd.keys(), ...newQtyByProd.keys()]));
@@ -3236,34 +3435,101 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const newEntry = newQtyByProd.get(prodId);
           const newQ = newEntry?.qty || 0;
           const stockDelta = oldQ - newQ;
-          if (stockDelta === 0) return;
           const prod = productLookup.get(prodId);
           if (!prod) return;
+
+          const oldVMap = oldVariantQtyByProd.get(prodId) || new Map<string, number>();
+          const newVMap = newVariantQtyByProd.get(prodId) || new Map<string, number>();
+          const allVariants = Array.from(new Set([...oldVMap.keys(), ...newVMap.keys()]));
+          const variantChanges: Array<{ variantLabel: string; delta: number }> = [];
+          allVariants.forEach((vLbl) => {
+            const vDelta = (oldVMap.get(vLbl) || 0) - (newVMap.get(vLbl) || 0);
+            if (vDelta !== 0) variantChanges.push({ variantLabel: vLbl, delta: vDelta });
+          });
+
+          if (stockDelta === 0 && variantChanges.length === 0) return;
+
           const prevStock = Number(prod.stock || 0);
           const nextStock = prevStock + stockDelta;
-          applyUpdate(doc(db, 'products', prodId), {
+          const tracked = hasVariantStocks(prod.variantStocksSummary);
+          let nextVariantSummary = prod.variantStocksSummary || '';
+          const variantTxLogs: Array<{ variantLabel: string; delta: number; prev: number; next: number }> = [];
+
+          if (tracked && variantChanges.length > 0) {
+            let runningTotal = prevStock;
+            for (const vc of variantChanges) {
+              const vRes = computeVariantStockUpdate({
+                currentVariantStocksSummary: nextVariantSummary,
+                currentTotalStock: runningTotal,
+                variantLabel: vc.variantLabel,
+                quantity: vc.delta,
+                mode: 'add',
+              });
+              nextVariantSummary = vRes.nextVariantStocksSummary;
+              runningTotal = vRes.nextTotalStock;
+              variantTxLogs.push({
+                variantLabel: vc.variantLabel,
+                delta: vc.delta,
+                prev: vRes.prevSizeStock,
+                next: vRes.nextSizeStock,
+              });
+            }
+          }
+
+          const prodPatch: Record<string, unknown> = {
             stock: nextStock,
             updatedAt: serverTimestamp(),
-          });
-          const invTxId = generateSafeId('itx');
-          applySet(doc(db, 'inventoryTransactions', invTxId), {
-            id: invTxId,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            productId: prodId,
-            productName: newEntry?.name || prod.name,
-            type: 'adjustment',
-            quantityChange: stockDelta,
-            previousStock: prevStock,
-            newStock: nextStock,
-            billId: payload.billId,
-            billNumber: billData.billNumber,
-            note: `Edited bill ${billData.billNumber} by ${editorName}`.slice(0, 300),
-            createdByUid: effectiveEditUid,
-            createdAt: serverTimestamp(),
-          });
+          };
+          if (tracked && variantChanges.length > 0) {
+            prodPatch.variantStocksSummary = nextVariantSummary;
+          }
+          applyUpdate(doc(db, 'products', prodId), prodPatch);
+
+          if (variantTxLogs.length > 0) {
+            for (const vlog of variantTxLogs) {
+              const invTxId = generateSafeId('itx');
+              const cleanVLbl = vlog.variantLabel.slice(0, 80);
+              applySet(doc(db, 'inventoryTransactions', invTxId), {
+                id: invTxId,
+                businessId,
+                ownerUid: accessContext.ownerUid,
+                authorizedUids: accessContext.authorizedUids,
+                authorizedEmails: accessContext.authorizedEmails,
+                productId: prodId,
+                productName: newEntry?.name || prod.name,
+                variantLabel: cleanVLbl,
+                type: 'adjustment',
+                quantityChange: vlog.delta,
+                previousStock: vlog.prev,
+                newStock: vlog.next,
+                billId: payload.billId,
+                billNumber: billData.billNumber,
+                note: `Edited bill ${billData.billNumber} (${cleanVLbl}) by ${editorName}`.slice(0, 300),
+                createdByUid: effectiveEditUid,
+                createdAt: serverTimestamp(),
+              });
+            }
+          } else if (stockDelta !== 0) {
+            const invTxId = generateSafeId('itx');
+            applySet(doc(db, 'inventoryTransactions', invTxId), {
+              id: invTxId,
+              businessId,
+              ownerUid: accessContext.ownerUid,
+              authorizedUids: accessContext.authorizedUids,
+              authorizedEmails: accessContext.authorizedEmails,
+              productId: prodId,
+              productName: newEntry?.name || prod.name,
+              type: 'adjustment',
+              quantityChange: stockDelta,
+              previousStock: prevStock,
+              newStock: nextStock,
+              billId: payload.billId,
+              billNumber: billData.billNumber,
+              note: `Edited bill ${billData.billNumber} by ${editorName}`.slice(0, 300),
+              createdByUid: effectiveEditUid,
+              createdAt: serverTimestamp(),
+            });
+          }
         });
 
         if (customerData && billData.customerId) {
@@ -3621,6 +3887,11 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         taxRate: Math.min(100, Math.max(0, Number(product.taxRate || 0))),
         unit: (product.unit || 'Piece').trim().slice(0, 40),
         variantsSummary: (product.variantsSummary || '').trim().slice(0, 1000),
+        ...(product.variantStocksSummary !== undefined
+          ? { variantStocksSummary: (product.variantStocksSummary || '').trim().slice(0, 1500) }
+          : !isEdit
+            ? { variantStocksSummary: '' }
+            : {}),
         imageUrl: (product.imageUrl || '').trim().slice(0, 350000),
         description: (product.description || '').trim().slice(0, 600),
         updatedAt: serverTimestamp(),
@@ -4353,20 +4624,54 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
   ]);
 
   const adjustStockAtomic = useCallback(
-    async (productId: string, quantityChange: number, type: 'restock' | 'adjustment' | 'return', note: string) => {
+    async (
+      productId: string,
+      quantityChange: number,
+      type: 'restock' | 'adjustment' | 'return',
+      note: string,
+      options?: { variantLabel?: string; mode?: 'add' | 'set'; exactQuantity?: number }
+    ) => {
       if (!actorUser || !userAccount) throw new Error(pickMsg('Authentication required.', 'లాగిన్ అవసరం.'));
       setSyncState(navigator.onLine ? 'synchronizing' : 'offline');
+
+      const cleanVariantLabel = (options?.variantLabel || '').trim().slice(0, 80);
+      const mode: 'add' | 'set' = options?.mode === 'set' ? 'set' : 'add';
 
       const runOfflineStockAdjust = async () => {
         const cached = products.find((p) => p.id === productId);
         if (!cached) throw new Error(pickMsg('Product not found.', 'ఉత్పత్తి కనుగొనబడలేదు.'));
-        const prevStock = Number(cached.stock || 0);
-        const newStock = prevStock + quantityChange;
+        const prevTotal = Number(cached.stock || 0);
         const batch = writeBatch(db);
-        batch.update(doc(db, 'products', productId), {
-          stock: increment(quantityChange),
-          updatedAt: serverTimestamp(),
-        });
+
+        let txPrev = prevTotal;
+        let txNext = prevTotal + quantityChange;
+        let txDelta = quantityChange;
+        const prodUpdate: Record<string, unknown> = { updatedAt: serverTimestamp() };
+
+        if (cleanVariantLabel) {
+          const val = mode === 'set' ? Math.max(0, Number(options?.exactQuantity ?? quantityChange)) : quantityChange;
+          const vRes = computeVariantStockUpdate({
+            currentVariantStocksSummary: cached.variantStocksSummary,
+            currentTotalStock: prevTotal,
+            variantLabel: cleanVariantLabel,
+            quantity: val,
+            mode,
+          });
+          prodUpdate.stock = vRes.nextTotalStock;
+          prodUpdate.variantStocksSummary = vRes.nextVariantStocksSummary;
+          txPrev = vRes.prevSizeStock;
+          txNext = vRes.nextSizeStock;
+          txDelta = vRes.delta;
+        } else if (mode === 'set' && options?.exactQuantity !== undefined) {
+          const target = Math.max(0, Number(options.exactQuantity));
+          txDelta = target - prevTotal;
+          txNext = target;
+          prodUpdate.stock = target;
+        } else {
+          prodUpdate.stock = increment(quantityChange);
+        }
+
+        batch.update(doc(db, 'products', productId), prodUpdate);
         const txId = generateSafeId('itx');
         batch.set(doc(db, 'inventoryTransactions', txId), {
           id: txId,
@@ -4376,11 +4681,12 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           authorizedEmails: accessContext.authorizedEmails,
           productId,
           productName: cached.name.slice(0, 160),
+          ...(cleanVariantLabel ? { variantLabel: cleanVariantLabel } : {}),
           type,
-          quantityChange,
-          previousStock: prevStock,
-          newStock,
-          note: (note || `Offline ${type}`).slice(0, 300),
+          quantityChange: txDelta,
+          previousStock: txPrev,
+          newStock: txNext,
+          note: (note || `Offline ${type}${cleanVariantLabel ? ` (${cleanVariantLabel})` : ''}`).slice(0, 300),
           createdByUid: auth.currentUser?.uid || actorUser.uid,
           createdAt: serverTimestamp(),
         });
@@ -4406,13 +4712,37 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const snap = await tx.get(prodRef);
           if (!snap.exists()) throw new Error(pickMsg('Product not found.', 'ఉత్పత్తి కనుగొనబడలేదు.'));
           const p = snap.data() as Product;
-          const prevStock = Number(p.stock || 0);
-          const newStock = prevStock + quantityChange;
+          const prevTotal = Number(p.stock || 0);
 
-          tx.update(prodRef, {
-            stock: newStock,
-            updatedAt: serverTimestamp(),
-          });
+          let txPrev = prevTotal;
+          let txNext = prevTotal + quantityChange;
+          let txDelta = quantityChange;
+          const prodUpdate: Record<string, unknown> = { updatedAt: serverTimestamp() };
+
+          if (cleanVariantLabel) {
+            const val = mode === 'set' ? Math.max(0, Number(options?.exactQuantity ?? quantityChange)) : quantityChange;
+            const vRes = computeVariantStockUpdate({
+              currentVariantStocksSummary: p.variantStocksSummary,
+              currentTotalStock: prevTotal,
+              variantLabel: cleanVariantLabel,
+              quantity: val,
+              mode,
+            });
+            prodUpdate.stock = vRes.nextTotalStock;
+            prodUpdate.variantStocksSummary = vRes.nextVariantStocksSummary;
+            txPrev = vRes.prevSizeStock;
+            txNext = vRes.nextSizeStock;
+            txDelta = vRes.delta;
+          } else if (mode === 'set' && options?.exactQuantity !== undefined) {
+            const target = Math.max(0, Number(options.exactQuantity));
+            txDelta = target - prevTotal;
+            txNext = target;
+            prodUpdate.stock = target;
+          } else {
+            prodUpdate.stock = prevTotal + quantityChange;
+          }
+
+          tx.update(prodRef, prodUpdate);
 
           const txId = generateSafeId('itx');
           tx.set(doc(db, 'inventoryTransactions', txId), {
@@ -4423,11 +4753,12 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             authorizedEmails: accessContext.authorizedEmails,
             productId,
             productName: p.name.slice(0, 160),
+            ...(cleanVariantLabel ? { variantLabel: cleanVariantLabel } : {}),
             type,
-            quantityChange,
-            previousStock: prevStock,
-            newStock,
-            note: (note || `Manual ${type}`).slice(0, 300),
+            quantityChange: txDelta,
+            previousStock: txPrev,
+            newStock: txNext,
+            note: (note || `Manual ${type}${cleanVariantLabel ? ` (${cleanVariantLabel})` : ''}`).slice(0, 300),
             createdByUid: auth.currentUser?.uid || actorUser.uid,
             createdAt: serverTimestamp(),
           });
@@ -4445,6 +4776,213 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     },
     [actorUser, userAccount, businessId, accessContext, products, showNotice, pickMsg]
+  );
+
+  const addItemSizeStockAtomic = useCallback(
+    async (params: {
+      existingProductId?: string;
+      newItemName?: string;
+      newItemCategory?: string;
+      newItemUnit?: string;
+      sizeLabel: string;
+      sellingPrice?: number;
+      purchasePrice?: number;
+      lowStockThreshold?: number;
+      quantity: number;
+      mode: 'add' | 'set';
+      note?: string;
+    }): Promise<{
+      productId: string;
+      productName: string;
+      sizeLabel: string;
+      newSizeStock: number;
+      newTotalStock: number;
+    }> => {
+      if (!actorUser || !userAccount) throw new Error(pickMsg('Authentication required.', 'లాగిన్ అవసరం.'));
+      if (!isAdmin && !userAccount.canManageProducts) {
+        throw new Error(
+          pickMsg(
+            'Only the business owner can add item & size stock entries.',
+            'వస్తువు మరియు సైజ్ వారీగా స్టాక్‌ను యజమాని మాత్రమే జోడించగలరు.'
+          )
+        );
+      }
+
+      const cleanSize = (params.sizeLabel || '').replace(/[|:]/g, ' ').trim().slice(0, 80);
+      const qty = Math.max(0, Math.round(Number(params.quantity || 0)));
+      const effectiveUid = auth.currentUser?.uid || actorUser.uid;
+      const actorName = (userAccount.displayName || actorUser.email || 'Owner').slice(0, 120);
+
+      setSyncState(navigator.onLine ? 'synchronizing' : 'offline');
+
+      // Case A: Add/set size stock on an existing product
+      if (params.existingProductId) {
+        let resultInfo = {
+          productId: params.existingProductId,
+          productName: '',
+          sizeLabel: cleanSize,
+          newSizeStock: qty,
+          newTotalStock: qty,
+        };
+
+        await runTransaction(db, async (tx) => {
+          const prodRef = doc(db, 'products', params.existingProductId!);
+          const snap = await tx.get(prodRef);
+          if (!snap.exists()) throw new Error(pickMsg('Product not found.', 'ఉత్పత్తి కనుగొనబడలేదు.'));
+          const p = snap.data() as Product;
+          const prevTotal = Number(p.stock || 0);
+
+          const updatePatch: Record<string, unknown> = {
+            updatedAt: serverTimestamp(),
+          };
+          let txPrev = prevTotal;
+          let txNext = prevTotal;
+          let txDelta = 0;
+          let finalSizeLabel = cleanSize;
+
+          if (cleanSize) {
+            // Check if size exists in variantsSummary; if not, append it so billing shows this size too
+            const existingVariants = parseVariants(p.variantsSummary);
+            const matchedVar = existingVariants.find(
+              (v) => v.label.trim().toLowerCase() === cleanSize.toLowerCase()
+            );
+            if (matchedVar) {
+              finalSizeLabel = matchedVar.label;
+            } else {
+              const sizePrice = Math.max(
+                0,
+                Number(params.sellingPrice !== undefined && params.sellingPrice > 0 ? params.sellingPrice : p.sellingPrice || 0)
+              );
+              const nextVariants = [...existingVariants, { label: cleanSize, price: sizePrice }];
+              updatePatch.variantsSummary = serializeVariants(nextVariants).slice(0, 1000);
+            }
+
+            const vRes = computeVariantStockUpdate({
+              currentVariantStocksSummary: p.variantStocksSummary,
+              currentTotalStock: prevTotal,
+              variantLabel: finalSizeLabel,
+              quantity: qty,
+              mode: params.mode,
+            });
+            updatePatch.variantStocksSummary = vRes.nextVariantStocksSummary;
+            updatePatch.stock = vRes.nextTotalStock;
+            txPrev = vRes.prevSizeStock;
+            txNext = vRes.nextSizeStock;
+            txDelta = vRes.delta;
+            resultInfo = {
+              productId: p.id,
+              productName: p.name,
+              sizeLabel: finalSizeLabel,
+              newSizeStock: vRes.nextSizeStock,
+              newTotalStock: vRes.nextTotalStock,
+            };
+          } else {
+            const nextTotal = params.mode === 'set' ? qty : prevTotal + qty;
+            txDelta = nextTotal - prevTotal;
+            txNext = nextTotal;
+            updatePatch.stock = nextTotal;
+            resultInfo = {
+              productId: p.id,
+              productName: p.name,
+              sizeLabel: '',
+              newSizeStock: nextTotal,
+              newTotalStock: nextTotal,
+            };
+          }
+
+          tx.update(prodRef, updatePatch);
+
+          const txId = generateSafeId('itx');
+          tx.set(doc(db, 'inventoryTransactions', txId), {
+            id: txId,
+            businessId,
+            ownerUid: accessContext.ownerUid,
+            authorizedUids: accessContext.authorizedUids,
+            authorizedEmails: accessContext.authorizedEmails,
+            productId: p.id,
+            productName: p.name.slice(0, 160),
+            ...(finalSizeLabel ? { variantLabel: finalSizeLabel } : {}),
+            type: params.mode === 'add' ? 'restock' : 'adjustment',
+            quantityChange: txDelta,
+            previousStock: txPrev,
+            newStock: txNext,
+            note: (
+              params.note?.trim() ||
+              `Owner ${params.mode === 'set' ? 'set' : 'added'} stock${finalSizeLabel ? ` (${finalSizeLabel})` : ''} by ${actorName}`
+            ).slice(0, 300),
+            createdByUid: effectiveUid,
+            createdAt: serverTimestamp(),
+          });
+        });
+
+        setSyncState('saved');
+        setLastSyncedAt(new Date());
+        return resultInfo;
+      }
+
+      // Case B: Create a brand-new product with initial size + quantity stock
+      const cleanName = (params.newItemName || '').trim().slice(0, 160);
+      if (!cleanName) {
+        throw new Error(pickMsg('Item name is required.', 'వస్తువు పేరు తప్పనిసరి.'));
+      }
+      const sellingPrice = Math.max(0, Number(params.sellingPrice || 0));
+      const purchasePrice = Math.max(0, Number(params.purchasePrice || 0));
+      const category = (params.newItemCategory || 'General').trim().slice(0, 120) || 'General';
+      const unit = (params.newItemUnit || 'Piece').trim().slice(0, 40) || 'Piece';
+      const lowStockThreshold = Math.max(0, Number(params.lowStockThreshold ?? 5));
+
+      const variantsSummary = cleanSize ? `${cleanSize}:${sellingPrice}`.slice(0, 1000) : '';
+      const variantStocksSummary = cleanSize ? `${cleanSize}:${qty}`.slice(0, 1500) : '';
+
+      const newProductId = await saveProduct({
+        name: cleanName,
+        category,
+        unit,
+        purchasePrice,
+        sellingPrice,
+        stock: qty,
+        lowStockThreshold,
+        taxRate: 0,
+        variantsSummary,
+        variantStocksSummary,
+      });
+
+      const txId = generateSafeId('itx');
+      await commitWithOfflineSupport(
+        setDoc(doc(db, 'inventoryTransactions', txId), {
+          id: txId,
+          businessId,
+          ownerUid: accessContext.ownerUid,
+          authorizedUids: accessContext.authorizedUids,
+          authorizedEmails: accessContext.authorizedEmails,
+          productId: newProductId,
+          productName: cleanName,
+          ...(cleanSize ? { variantLabel: cleanSize } : {}),
+          type: 'restock',
+          quantityChange: qty,
+          previousStock: 0,
+          newStock: qty,
+          note: (
+            params.note?.trim() ||
+            `Owner added new item stock${cleanSize ? ` (${cleanSize})` : ''} by ${actorName}`
+          ).slice(0, 300),
+          createdByUid: effectiveUid,
+          createdAt: serverTimestamp(),
+        })
+      );
+
+      setSyncState(navigator.onLine ? 'saved' : 'offline');
+      if (navigator.onLine) setLastSyncedAt(new Date());
+
+      return {
+        productId: newProductId,
+        productName: cleanName,
+        sizeLabel: cleanSize,
+        newSizeStock: qty,
+        newTotalStock: qty,
+      };
+    },
+    [actorUser, userAccount, isAdmin, businessId, accessContext, saveProduct, pickMsg]
   );
 
   const saveCategory = useCallback(
@@ -7113,6 +7651,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         restoreDeletedProduct,
         permanentlyDeleteProduct,
         adjustStockAtomic,
+        addItemSizeStockAtomic,
         saveCategory,
         saveCustomer,
         saveLabourWork,

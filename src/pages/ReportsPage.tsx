@@ -24,6 +24,12 @@ import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { apiFetch } from '../lib/apiClient';
 import { exportRowsToCsv, exportRowsToExcel, formatCurrency } from '../lib/upiAndExport';
+import {
+  generateAllCustomersLedgerPdf,
+  generateTaxInvoiceRegisterPdf,
+  getPdfFilenameDate,
+  sanitizePdfText,
+} from '../lib/pdfReports';
 import { AnimatedNumber, MotionCard } from '../components/MotionPrimitives';
 import { BackupRestorePanel } from '../components/BackupRestorePanel';
 import {
@@ -52,7 +58,7 @@ type ReportType =
   | 'inventory';
 
 export const ReportsPage: React.FC = () => {
-  const { bills, billItems, payments, products, customers, business, categories } = useBillingData();
+  const { bills, billItems, payments, products, customers, business, businessSettings, categories } = useBillingData();
   const { language } = useAuth();
 
   const [reportType, setReportType] = useState<ReportType>('monthly');
@@ -318,7 +324,47 @@ export const ReportsPage: React.FC = () => {
     };
   }, [reportType, dateFilteredBills, activeBills, billItems, products, customers, payments, categories, language]);
 
-  const handleExportPdf = () => {
+  const handleExportPdf = async () => {
+    if (business && reportType === 'customers') {
+      const pdf = await generateAllCustomersLedgerPdf({
+        customers,
+        business,
+        settings: businessSettings,
+        filterLabel: 'All Customer Accounts',
+      });
+      pdf.save(`Customer_Ledgers_Report_${getPdfFilenameDate()}.pdf`);
+      return;
+    }
+
+    if (
+      business &&
+      (reportType === 'daily' ||
+        reportType === 'weekly' ||
+        reportType === 'monthly' ||
+        reportType === 'yearly' ||
+        reportType === 'custom' ||
+        reportType === 'outstanding')
+    ) {
+      const targetBills =
+        reportType === 'outstanding'
+          ? activeBills.filter((b) => b.pendingBalance > 0)
+          : dateFilteredBills;
+      const periodLabel =
+        reportType === 'custom'
+          ? `Period: ${startDate} to ${endDate}`
+          : reportType === 'outstanding'
+            ? 'Pending / Unpaid Tax Invoices'
+            : `${reportType.charAt(0).toUpperCase() + reportType.slice(1)} Tax Invoices`;
+      const pdf = await generateTaxInvoiceRegisterPdf({
+        bills: targetBills,
+        business,
+        settings: businessSettings,
+        filterLabel: periodLabel,
+      });
+      pdf.save(`Tax_Invoices_${reportType}_${getPdfFilenameDate()}.pdf`);
+      return;
+    }
+
     const isLandscape = columns.length > 6;
     const doc = new jsPDF({ orientation: isLandscape ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
 
@@ -393,20 +439,26 @@ export const ReportsPage: React.FC = () => {
 
     doc.setFillColor(11, 31, 68);
     doc.rect(0, 0, doc.internal.pageSize.getWidth(), 22, 'F');
+    doc.setFillColor(154, 67, 7);
+    doc.rect(0, 22, doc.internal.pageSize.getWidth(), 1.2, 'F');
     doc.setTextColor(255, 255, 255);
     doc.setFontSize(13);
     doc.setFont('helvetica', 'bold');
-    doc.text(`${business?.name || 'Sri Lakshmi Penchil Narasimha Swamy Cement Work'} — ${reportType.toUpperCase()} REPORT`, 14, 14);
+    doc.text(
+      sanitizePdfText(`${business?.name || 'Sri Lakshmi Penchil Narasimha Swamy Cement Work'} - ${reportType.toUpperCase()} REPORT`),
+      14,
+      14
+    );
 
     autoTable(doc, {
       startY: 28,
-      head: [columns],
-      body: rows.map((r) => columns.map((c) => String((r as Record<string, unknown>)[c] ?? ''))),
+      head: [columns.map((c) => sanitizePdfText(c))],
+      body: rows.map((r) => columns.map((c) => sanitizePdfText(String((r as Record<string, unknown>)[c] ?? '')))),
       theme: 'grid',
       headStyles: { fillColor: [11, 31, 68], fontSize: 8 },
       bodyStyles: { fontSize: 8 },
     });
-    doc.save(`slp-report-${reportType}.pdf`);
+    doc.save(`slp-report-${reportType}_${getPdfFilenameDate()}.pdf`);
   };
 
   const handleRunDeepInsights = async () => {

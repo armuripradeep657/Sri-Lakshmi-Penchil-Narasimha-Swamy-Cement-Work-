@@ -1,7 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
   CreditCard,
+  Download,
   Edit3,
+  FileDown,
+  FileText,
+  Loader2,
   MapPin,
   Phone,
   Plus,
@@ -14,7 +18,13 @@ import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
 import { maskAddress, maskPhone } from '../lib/e2eCrypto';
 import { formatTimestamp } from '../lib/firebase';
-import { formatCurrency } from '../lib/upiAndExport';
+import { formatCurrency, generateA4InvoicePdf } from '../lib/upiAndExport';
+import {
+  generateAllCustomersLedgerPdf,
+  generateCustomerLedgerPdf,
+  getPdfFilenameDate,
+  slugifyFilenamePart,
+} from '../lib/pdfReports';
 import {
   formatAppDate,
   tr,
@@ -28,7 +38,18 @@ import { ModalPortal } from '../components/ModalPortal';
 import { Bill, Customer } from '../types/billing';
 
 export const CustomersPage: React.FC = () => {
-  const { customers, bills, billItems, saveCustomer, recordPaymentAtomic } = useBillingData();
+  const {
+    customers,
+    bills,
+    billItems,
+    payments,
+    products,
+    business,
+    businessSettings,
+    upiSetting,
+    saveCustomer,
+    recordPaymentAtomic,
+  } = useBillingData();
   const { language, privacyMode } = useAuth();
 
   const [search, setSearch] = useState('');
@@ -41,6 +62,7 @@ export const CustomersPage: React.FC = () => {
   const [settleMethod, setSettleMethod] = useState<'Cash' | 'UPI' | 'Bank Transfer' | 'Other'>('Cash');
   const [settleRef, setSettleRef] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -137,6 +159,87 @@ export const CustomersPage: React.FC = () => {
     }
   };
 
+  const handleExportAllLedgersPdf = async () => {
+    if (!business || filteredCustomers.length === 0) return;
+    setExportingPdf('all');
+    setError(null);
+    try {
+      const filterLabel = filterPending
+        ? 'Customers With Pending Balances'
+        : search.trim()
+          ? `Filtered Accounts ("${search.trim()}")`
+          : 'All Customer Accounts';
+      const pdf = await generateAllCustomersLedgerPdf({
+        customers: filteredCustomers,
+        business,
+        settings: businessSettings,
+        filterLabel,
+      });
+      pdf.save(`Customer_Ledgers_Report_${getPdfFilenameDate()}.pdf`);
+      setFeedback(
+        tr(
+          language,
+          `Exported Customer Ledgers PDF (${filteredCustomers.length} accounts).`,
+          `కస్టమర్ ఖాతాల పీడీఎఫ్ నివేదిక డౌన్‌లోడ్ అయింది (${filteredCustomers.length} ఖాతాలు).`
+        )
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr(language, 'Failed to export ledger PDF.', 'ఖాతా పీడీఎఫ్ డౌన్‌లోడ్ విఫలమైంది.'));
+    } finally {
+      setExportingPdf(null);
+    }
+  };
+
+  const handleExportCustomerLedgerPdf = async (customer: Customer) => {
+    if (!business) return;
+    setExportingPdf(`customer-${customer.id}`);
+    setError(null);
+    try {
+      const pdf = await generateCustomerLedgerPdf({
+        customer,
+        bills,
+        payments,
+        business,
+        settings: businessSettings,
+      });
+      pdf.save(`${slugifyFilenamePart(customer.name)}_Ledger_${getPdfFilenameDate()}.pdf`);
+      setFeedback(
+        tr(
+          language,
+          `Exported ledger statement PDF for ${customer.name}.`,
+          `${translateCustomerName(customer.name, language)} ఖాతా పీడీఎఫ్ డౌన్‌లోడ్ అయింది.`
+        )
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr(language, 'Failed to export customer ledger PDF.', 'కస్టమర్ ఖాతా పీడీఎఫ్ డౌన్‌లోడ్ విఫలమైంది.'));
+    } finally {
+      setExportingPdf(null);
+    }
+  };
+
+  const handleDownloadTaxInvoicePdf = async (bill: Bill) => {
+    if (!business) return;
+    setExportingPdf(`bill-${bill.id}`);
+    setError(null);
+    try {
+      const items = billItems.filter((bi) => bi.billId === bill.id);
+      const pdf = await generateA4InvoicePdf({
+        bill,
+        items,
+        business,
+        settings: businessSettings,
+        upi: upiSetting,
+        products,
+        language,
+      });
+      pdf.save(`${bill.billNumber}_Tax_Invoice.pdf`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr(language, 'Failed to export tax invoice PDF.', 'టాక్స్ ఇన్వాయిస్ పీడీఎఫ్ డౌన్‌లోడ్ విఫలమైంది.'));
+    } finally {
+      setExportingPdf(null);
+    }
+  };
+
   return (
     <div className="space-y-4 animate-slp-in">
       {/* Header summary */}
@@ -177,6 +280,19 @@ export const CustomersPage: React.FC = () => {
             />
             {tr(language, 'Pending Only', 'బాకీ ఉన్నవారు మాత్రమే')}
           </label>
+          <button
+            type="button"
+            onClick={handleExportAllLedgersPdf}
+            disabled={!business || filteredCustomers.length === 0 || exportingPdf === 'all'}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#0A2240]/20 dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 text-[#0A2240] dark:text-white text-xs font-semibold hover:bg-[#F3EDE5] dark:hover:bg-slate-700 disabled:opacity-40 transition"
+          >
+            {exportingPdf === 'all' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#9A4307]" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5 text-[#9A4307]" />
+            )}
+            {tr(language, 'Export Ledgers PDF', 'ఖాతాల పీడీఎఫ్')}
+          </button>
           <button
             onClick={() => setEditingCustomer({ name: '', mobile: '', email: '', address: '' })}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#0A2240] transition"
@@ -297,8 +413,22 @@ export const CustomersPage: React.FC = () => {
                     )}
                   </div>
                 </div>
-                <UserCheck className="w-5 h-5 text-[#9A4307]" />
+                <UserCheck className="w-5 h-5 text-[#9A4307] shrink-0" />
               </div>
+
+              <button
+                type="button"
+                onClick={() => handleExportCustomerLedgerPdf(selectedCustomer)}
+                disabled={!business || exportingPdf === `customer-${selectedCustomer.id}`}
+                className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#0A2240] hover:bg-[#122e54] text-white text-xs font-semibold shadow-sm disabled:opacity-50 transition"
+              >
+                {exportingPdf === `customer-${selectedCustomer.id}` ? (
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+                ) : (
+                  <FileText className="w-4 h-4 text-amber-300" />
+                )}
+                {tr(language, 'Export Customer Ledger PDF', 'కస్టమర్ ఖాతా పీడీఎఫ్ డౌన్‌లోడ్')}
+              </button>
 
               <div className="grid grid-cols-2 gap-2 text-xs">
                 <div className="p-3 rounded-lg bg-[#FAF8F5] dark:bg-slate-950">
@@ -394,13 +524,20 @@ export const CustomersPage: React.FC = () => {
                 </h4>
                 <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                   {customerBills.map((b) => (
-                    <button
+                    <div
                       key={b.id}
-                      type="button"
                       onClick={() => setPreviewBill(b)}
-                      className="w-full text-left p-2.5 rounded-lg border border-[#EFEAE2] dark:border-slate-800 hover:bg-[#FAF8F5] dark:hover:bg-slate-800/40 text-xs flex items-center justify-between transition-colors cursor-pointer"
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setPreviewBill(b);
+                        }
+                      }}
+                      className="w-full text-left p-2.5 rounded-lg border border-[#EFEAE2] dark:border-slate-800 hover:bg-[#FAF8F5] dark:hover:bg-slate-800/40 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer"
                     >
-                      <div>
+                      <div className="min-w-0">
                         <div className="font-mono font-semibold text-[#0A2240] dark:text-white">
                           {b.billNumber}
                         </div>
@@ -408,17 +545,35 @@ export const CustomersPage: React.FC = () => {
                           {formatAppDate(formatTimestamp(b.createdAt), language)} · {translateStatus(b.paymentStatus, language)}
                         </div>
                       </div>
-                      <div className="text-right font-mono">
-                        <div className="font-semibold text-[#0A2240] dark:text-white">
-                          {formatCurrency(b.grandTotal)}
-                        </div>
-                        {b.pendingBalance > 0 && (
-                          <div className="text-[11px] text-amber-600">
-                            {tr(language, 'Due', 'బాకీ')} {formatCurrency(b.pendingBalance)}
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right font-mono">
+                          <div className="font-semibold text-[#0A2240] dark:text-white">
+                            {formatCurrency(b.grandTotal)}
                           </div>
-                        )}
+                          {b.pendingBalance > 0 && (
+                            <div className="text-[11px] text-amber-600">
+                              {tr(language, 'Due', 'బాకీ')} {formatCurrency(b.pendingBalance)}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDownloadTaxInvoicePdf(b);
+                          }}
+                          disabled={exportingPdf === `bill-${b.id}`}
+                          title={tr(language, 'Export Tax Invoice PDF', 'టాక్స్ ఇన్వాయిస్ పీడీఎఫ్')}
+                          className="p-1.5 rounded-lg border border-[#E5DDD3] dark:border-slate-700 hover:bg-[#F3EDE5] dark:hover:bg-slate-800 text-[#0A2240] dark:text-slate-200 disabled:opacity-40"
+                        >
+                          {exportingPdf === `bill-${b.id}` ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
+                        </button>
                       </div>
-                    </button>
+                    </div>
                   ))}
                   {customerBills.length === 0 && (
                     <p className="text-xs text-[#8A8279]">

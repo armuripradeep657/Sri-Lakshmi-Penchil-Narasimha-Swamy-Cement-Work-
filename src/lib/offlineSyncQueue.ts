@@ -142,6 +142,7 @@ export function writeFastCollectionCache<T>(businessId: string, colName: string,
 export interface OfflineStockDelta {
   productId: string;
   productName: string;
+  variantLabel?: string;
   quantity: number;
   unit: string;
   lowStockThreshold: number;

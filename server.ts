@@ -135,7 +135,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '15mb' }));
 
 // Block direct probing of sensitive dotfiles / server config files (while allowing Vite client module imports)
 app.use((req: Request, res: Response, next: NextFunction) => {
@@ -1364,7 +1364,8 @@ app.post(
     const catalogLines = safeCatalog
       .map((p) => {
         const tePart = p.nameTe ? ` / ${p.nameTe}` : '';
-        return `ID=${p.id} | Code=${p.productCode || ''} | Name=${p.name}${tePart} | Category=${p.category || ''}`;
+        const sizesPart = p.variantsSummary ? ` | Sizes=${p.variantsSummary}` : '';
+        return `ID=${p.id} | Code=${p.productCode || ''} | Name=${p.name}${tePart} | Category=${p.category || ''}${sizesPart}`;
       })
       .join('\n');
 
@@ -1372,20 +1373,31 @@ app.post(
       ? 'Write all human-readable labels, summary, and notes in clear Telugu script (తెలుగు).'
       : 'Write all human-readable labels, summary, and notes in concise clear English.';
 
-    const prompt = `You are a high-precision visual inventory & product counter inspecting a photo of stacked, lined-up, or grouped products/items in a yard, warehouse, shop rack, or delivery spot (such as precast cement products: well rings/gajulu, door frames/darwaja, window frames/ketikelu, ventilators, slabs, poles, bricks, cement bags, or any everyday products).
+    const prompt = `You are a high-precision visual object counter (like CountAI) inspecting a photo of stacked, lined-up, or grouped physical items in a yard, warehouse, shop rack, truck, or delivery spot (such as cement bags, precast cement posts/poles, well rings/gagulu, door frames/darwaja, window frames/ketikelu, ventilators, slabs, bricks, tiles, pipes, boxes, or any physical units).
 
-Task:
-1. Carefully count EVERY visible individual physical item in the photo (count row by row, layer by layer, stack by stack — do not guess loosely).
-2. Group identical/same-type items together into "items" entries, where each entry has:
+CRITICAL COUNTING & BOUNDING BOX RULES:
+1. Detect EVERY individually visible physical unit in the image and return a tight rectangular bounding box for EACH separate item in the "detections" array.
+2. Each detection MUST have integer coordinates on a 0 to 1000 normalized scale (0 = top/left edge, 1000 = bottom/right edge):
+   - "ymin": top edge (0..999)
+   - "xmin": left edge (0..999)
+   - "ymax": bottom edge (1..1000, strictly > ymin)
+   - "xmax": right edge (1..1000, strictly > xmin)
+   - "label": short item name
+3. Scan systematically ROW BY ROW from TOP to BOTTOM, and LEFT to RIGHT within each row.
+4. NEVER merge two stacked/adjacent items into one box — draw a separate tight box around EVERY individual unit, edge, end-face, or bag so the user can visually verify every number (1, 2, 3, ..., N) overlaid on the photo.
+5. Also group the counted items in the "items" summary array:
    - "label": clear name of the counted item type
-   - "count": exact integer count of visible units of that item type (>= 0)
-   - "matchedProductId": ${safeCatalog.length > 0 ? 'exact ID from the Shop Catalog below if it clearly matches a product; otherwise ""' : '""'}
+   - "count": exact integer count of visible units of that type
+   - "matchedProductId": ${safeCatalog.length > 0 ? 'exact ID from the Shop Product Catalog below if it clearly matches a catalog item; otherwise ""' : '""'}
+   - "matchedVariantLabel": ${safeCatalog.length > 0 ? 'exact size label from the matched product Sizes list if clearly identifiable (e.g. "6FT", "3FT Ring"); otherwise ""' : '""'}
    - "confidence": "high", "medium", or "low"
-   - "notes": brief counting breakdown (e.g. "3 stacks of 4 rings = 12 rings visible")
-3. "totalCount": exact sum of all counted items (integer >= 0). If no countable items are visible, return 0 and explain clearly in "summary".
-4. "confidence": overall confidence ("high", "medium", or "low").
-5. "summary": 1–2 concise sentences explaining how many total items are in that place and how they are arranged.
-6. ${langDirective}
+   - "notes": concise row/stack breakdown (e.g. "16 rows × 2 columns = 32 units visible")
+6. "totalCount": MUST equal the exact number of items detected in "detections" (or 0 if no countable items are visible).
+7. "confidence": overall confidence ("high", "medium", or "low").
+8. "summary": 1–2 clear sentences describing the total count and stack arrangement.
+9. ${langDirective}
+
+Return ONLY valid JSON matching the schema.
 
 ${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
 
@@ -1395,6 +1407,20 @@ ${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
         totalCount: { type: Type.INTEGER },
         confidence: { type: Type.STRING },
         summary: { type: Type.STRING },
+        detections: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              ymin: { type: Type.INTEGER },
+              xmin: { type: Type.INTEGER },
+              ymax: { type: Type.INTEGER },
+              xmax: { type: Type.INTEGER },
+              label: { type: Type.STRING },
+            },
+            required: ['ymin', 'xmin', 'ymax', 'xmax', 'label'],
+          },
+        },
         items: {
           type: Type.ARRAY,
           items: {
@@ -1403,14 +1429,15 @@ ${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
               label: { type: Type.STRING },
               count: { type: Type.INTEGER },
               matchedProductId: { type: Type.STRING },
+              matchedVariantLabel: { type: Type.STRING },
               confidence: { type: Type.STRING },
               notes: { type: Type.STRING },
             },
-            required: ['label', 'count', 'matchedProductId', 'confidence', 'notes'],
+            required: ['label', 'count', 'matchedProductId', 'matchedVariantLabel', 'confidence', 'notes'],
           },
         },
       },
-      required: ['totalCount', 'confidence', 'summary', 'items'],
+      required: ['totalCount', 'confidence', 'summary', 'detections', 'items'],
     };
 
     const contentsPayload = {
@@ -1425,43 +1452,63 @@ ${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
       ],
     };
 
-    const modelAttempts: Array<{ model: string; useThinkingLow: boolean }> = [
-      { model: 'gemini-4-hydrogen', useThinkingLow: true },
-      { model: 'gemini-3.1-flash-lite', useThinkingLow: false },
+    const modelAttempts: Array<{ model: string; useSchema: boolean }> = [
+      { model: 'gemini-4-hydrogen', useSchema: true },
+      { model: 'gemini-4-hydrogen', useSchema: true },
+      { model: 'gemini-4-hydrogen', useSchema: false },
     ];
 
     let responseText = '';
     let lastParsedErr: ParsedGeminiError | null = null;
 
     for (let i = 0; i < modelAttempts.length; i++) {
-      const { model, useThinkingLow } = modelAttempts[i];
+      const { model, useSchema } = modelAttempts[i];
       try {
         const response = await ai.models.generateContent({
           model,
           contents: contentsPayload,
-          config: {
-            ...(useThinkingLow ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
-            responseMimeType: 'application/json',
-            responseSchema: countSchema,
-          },
+          config: useSchema
+            ? {
+                responseMimeType: 'application/json',
+                responseSchema: countSchema,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              }
+            : {
+                responseMimeType: 'application/json',
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              },
         });
-        responseText = response.text || '';
-        lastParsedErr = null;
-        break;
+        const candidateText = (response.text || '').trim();
+        const probe = parseJsonObjectSafe<{
+          totalCount?: unknown;
+          items?: unknown[];
+          detections?: unknown[];
+        }>(candidateText, {});
+        if (
+          candidateText &&
+          (typeof probe.totalCount !== 'undefined' ||
+            Array.isArray(probe.items) ||
+            Array.isArray(probe.detections))
+        ) {
+          responseText = candidateText;
+          lastParsedErr = null;
+          break;
+        }
+        throw new Error('Empty or malformed visual count response');
       } catch (err: unknown) {
         lastParsedErr = parseGeminiError(err);
         if (i < modelAttempts.length - 1) {
-          await sleep(400);
+          await sleep(i === 0 ? 450 : 750);
         }
       }
     }
 
-    if (lastParsedErr) {
+    if (lastParsedErr || !responseText) {
       const formatted = formatCleanAiError(
-        lastParsedErr,
+        lastParsedErr || { code: 500, status: '', message: 'Empty visual response', isTransient: false },
         isTe,
-        'Could not count items from this photo. Please try again with a clearer photo.',
-        'ఈ ఫోటో నుండి వస్తువులను లెక్కించడం సాధ్యం కాలేదు. దయచేసి స్పష్టమైన ఫోటోతో మళ్లీ ప్రయత్నించండి.'
+        'Could not count items from this photo. Please try again with a clearer, well-lit photo.',
+        'ఈ ఫోటో నుండి వస్తువులను లెక్కించడం సాధ్యం కాలేదు. దయచేసి వెలుతురులో స్పష్టమైన ఫోటోతో మళ్లీ ప్రయత్నించండి.'
       );
       return res.status(formatted.statusCode).json({ error: formatted.error });
     }
@@ -1470,8 +1517,108 @@ ${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
       totalCount?: unknown;
       confidence?: unknown;
       summary?: unknown;
+      detections?: unknown[];
       items?: unknown[];
     }>(responseText, {});
+
+    // Normalize, deduplicate, and row-major sort bounding-box detections (0..1000 scale)
+    interface NormalizedBox {
+      ymin: number;
+      xmin: number;
+      ymax: number;
+      xmax: number;
+      label: string;
+    }
+
+    const rawDetections = Array.isArray(parsed.detections) ? parsed.detections : [];
+    const cleanedBoxes: NormalizedBox[] = [];
+    for (const entry of rawDetections.slice(0, 250)) {
+      const row = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+      let ymin = Number(row.ymin);
+      let xmin = Number(row.xmin);
+      let ymax = Number(row.ymax);
+      let xmax = Number(row.xmax);
+      // Support fallback box_2d array if returned without schema
+      if (
+        (!Number.isFinite(ymin) || !Number.isFinite(xmin) || !Number.isFinite(ymax) || !Number.isFinite(xmax)) &&
+        Array.isArray(row.box_2d) &&
+        row.box_2d.length === 4
+      ) {
+        [ymin, xmin, ymax, xmax] = row.box_2d.map((v) => Number(v));
+      }
+      if (![ymin, xmin, ymax, xmax].every((n) => Number.isFinite(n))) continue;
+      // Handle 0..1 normalized coordinates if model emitted floats
+      if (ymax <= 1 && xmax <= 1 && ymin >= 0 && xmin >= 0) {
+        ymin *= 1000;
+        xmin *= 1000;
+        ymax *= 1000;
+        xmax *= 1000;
+      }
+      const cYmin = Math.max(0, Math.min(995, Math.round(Math.min(ymin, ymax))));
+      const cYmax = Math.max(cYmin + 5, Math.min(1000, Math.round(Math.max(ymin, ymax))));
+      const cXmin = Math.max(0, Math.min(995, Math.round(Math.min(xmin, xmax))));
+      const cXmax = Math.max(cXmin + 5, Math.min(1000, Math.round(Math.max(xmin, xmax))));
+      const area = (cYmax - cYmin) * (cXmax - cXmin);
+      // Skip degenerate tiny specks or whole-image boxes
+      if (area < 120 || area > 920_000) continue;
+
+      cleanedBoxes.push({
+        ymin: cYmin,
+        xmin: cXmin,
+        ymax: cYmax,
+        xmax: cXmax,
+        label: String(row.label || (isTe ? 'వస్తువు' : 'Item')).trim().slice(0, 80),
+      });
+    }
+
+    // Deduplicate heavily overlapping boxes (IoU > 0.72)
+    const dedupedBoxes: NormalizedBox[] = [];
+    const computeIou = (a: NormalizedBox, b: NormalizedBox): number => {
+      const ix1 = Math.max(a.xmin, b.xmin);
+      const iy1 = Math.max(a.ymin, b.ymin);
+      const ix2 = Math.min(a.xmax, b.xmax);
+      const iy2 = Math.min(a.ymax, b.ymax);
+      if (ix2 <= ix1 || iy2 <= iy1) return 0;
+      const inter = (ix2 - ix1) * (iy2 - iy1);
+      const areaA = (a.xmax - a.xmin) * (a.ymax - a.ymin);
+      const areaB = (b.xmax - b.xmin) * (b.ymax - b.ymin);
+      return inter / Math.max(1, areaA + areaB - inter);
+    };
+    for (const box of cleanedBoxes) {
+      if (!dedupedBoxes.some((existing) => computeIou(existing, box) > 0.72)) {
+        dedupedBoxes.push(box);
+      }
+    }
+
+    // Sort into clean visual reading order (rows top-to-bottom, left-to-right within each row)
+    let sortedDetections: NormalizedBox[] = dedupedBoxes;
+    if (dedupedBoxes.length > 1) {
+      const heights = dedupedBoxes.map((b) => b.ymax - b.ymin).sort((a, b) => a - b);
+      const medianH = heights[Math.floor(heights.length / 2)] || 40;
+      const rowTolerance = Math.max(12, medianH * 0.52);
+      const byTop = [...dedupedBoxes].sort(
+        (a, b) => (a.ymin + a.ymax) / 2 - (b.ymin + b.ymax) / 2
+      );
+      const rows: NormalizedBox[][] = [];
+      for (const box of byTop) {
+        const cy = (box.ymin + box.ymax) / 2;
+        const lastRow = rows[rows.length - 1];
+        if (!lastRow) {
+          rows.push([box]);
+        } else {
+          const rowAvgCy =
+            lastRow.reduce((sum, item) => sum + (item.ymin + item.ymax) / 2, 0) / lastRow.length;
+          if (Math.abs(cy - rowAvgCy) <= rowTolerance) {
+            lastRow.push(box);
+          } else {
+            rows.push([box]);
+          }
+        }
+      }
+      sortedDetections = rows.flatMap((r) =>
+        r.sort((a, b) => (a.xmin + a.xmax) / 2 - (b.xmin + b.xmax) / 2)
+      );
+    }
 
     const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
     const normalizedItems = rawItems
@@ -1480,6 +1627,9 @@ ${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
         const row = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
         const rawPid = typeof row.matchedProductId === 'string' ? row.matchedProductId.trim() : '';
         const matchedProductId = validCatalogIds.has(rawPid) ? rawPid : '';
+        const matchedVariantLabel = matchedProductId
+          ? String(row.matchedVariantLabel || '').trim().slice(0, 60)
+          : '';
         const countNum = Math.round(Number(row.count));
         const count = Number.isFinite(countNum) && countNum >= 0 ? Math.min(100000, countNum) : 0;
         const confRaw = String(row.confidence || 'medium').toLowerCase();
@@ -1488,6 +1638,7 @@ ${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
           label: String(row.label || (isTe ? 'వస్తువు' : 'Item')).trim().slice(0, 120),
           count,
           matchedProductId,
+          matchedVariantLabel,
           confidence,
           notes: String(row.notes || '').trim().slice(0, 240),
         };
@@ -1497,18 +1648,47 @@ ${safeCatalog.length > 0 ? `Shop Product Catalog:\n${catalogLines}` : ''}`;
     const sumFromItems = normalizedItems.reduce((acc, it) => acc + it.count, 0);
     const rawTotal = Math.round(Number(parsed.totalCount));
     const totalCount =
-      Number.isFinite(rawTotal) && rawTotal >= 0
-        ? Math.min(100000, sumFromItems > 0 ? Math.max(rawTotal, sumFromItems) : rawTotal)
-        : sumFromItems;
+      sortedDetections.length > 0
+        ? sortedDetections.length
+        : sumFromItems > 0
+          ? Math.min(100000, sumFromItems)
+          : Number.isFinite(rawTotal) && rawTotal >= 0
+            ? Math.min(100000, rawTotal)
+            : 0;
+
+    // Keep single-group item breakdown synchronized with exact numbered boxes count
+    if (sortedDetections.length > 0 && normalizedItems.length === 1) {
+      normalizedItems[0].count = sortedDetections.length;
+    } else if (sortedDetections.length > 0 && normalizedItems.length === 0) {
+      normalizedItems.push({
+        label: sortedDetections[0].label || (isTe ? 'వస్తువు' : 'Detected Items'),
+        count: sortedDetections.length,
+        matchedProductId: '',
+        matchedVariantLabel: '',
+        confidence: 'medium',
+        notes: isTe
+          ? `ఫోటోలో ${sortedDetections.length} వస్తువులు గుర్తించబడ్డాయి.`
+          : `${sortedDetections.length} individual items boxed and numbered.`,
+      });
+    }
 
     const confRaw = String(parsed.confidence || 'medium').toLowerCase();
     const confidence = confRaw === 'high' || confRaw === 'medium' || confRaw === 'low' ? confRaw : 'medium';
-    const summary = String(parsed.summary || '').trim().slice(0, 400);
+    const summary =
+      String(parsed.summary || '').trim().slice(0, 400) ||
+      (totalCount > 0
+        ? isTe
+          ? `మొత్తం ${totalCount} వస్తువులు గుర్తించబడ్డాయి.`
+          : `Detected ${totalCount} item(s) in this photo.`
+        : isTe
+          ? 'ఈ ఫోటోలో లెక్కించదగిన వస్తువులు స్పష్టంగా కనిపించలేదు.'
+          : 'No clearly countable items were detected in this photo.');
 
     return res.json({
       totalCount,
       confidence,
       summary,
+      detections: sortedDetections,
       items: normalizedItems,
     });
   }

@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { useBillingData, CartItemInput } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
-import { parseVariants } from '../lib/seedData';
+import { getVariantStock, hasVariantStocks, parseVariants } from '../lib/seedData';
 import { formatCurrency } from '../lib/upiAndExport';
 import { generateSafeId } from '../lib/firebase';
 import {
@@ -1148,9 +1148,14 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                       {/* Top-Left In-Bill Count Indicator */}
                       {inCartTotalQty > 0 && (
                         <motion.span
-                          key={inCartTotalQty}
-                          initial={{ scale: 0.7 }}
-                          animate={{ scale: 1 }}
+                          key={`card-qty-badge-${product.id}-${inCartTotalQty}`}
+                          initial={prefersReducedMotion ? false : { scale: 0.55 }}
+                          animate={
+                            prefersReducedMotion
+                              ? { scale: 1 }
+                              : { scale: [0.55, 1.38, 0.86, 1.14, 1] }
+                          }
+                          transition={{ duration: 0.46, times: [0, 0.35, 0.62, 0.82, 1], ease: 'easeOut' }}
                           className="absolute top-2 left-2 px-2 py-0.5 rounded-lg bg-gradient-to-r from-[#FBBF24] to-[#F59E0B] text-[#07162B] font-mono text-[11px] font-extrabold shadow-md tabular-nums"
                         >
                           ×{inCartTotalQty}
@@ -1190,10 +1195,37 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
 
                     {/* Clean Card Info Body */}
                     <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between gap-2">
-                      <div className="min-w-0">
+                      <div className="min-w-0 space-y-1">
                         <h3 className="text-sm font-bold text-[#0B1F3A] dark:text-white leading-snug truncate">
                           {displayName}
                         </h3>
+                        {variants.length > 0 && hasVariantStocks(product.variantStocksSummary) && (
+                          <div className="flex flex-wrap gap-1">
+                            {variants.slice(0, 3).map((v) => {
+                              const szQty = getVariantStock(product, v.label);
+                              if (szQty === null) return null;
+                              return (
+                                <span
+                                  key={v.label}
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold tabular-nums border ${
+                                    szQty <= 0
+                                      ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                                      : szQty <= (product.lowStockThreshold ?? 5)
+                                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                                      : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                                  }`}
+                                >
+                                  {translateVariantLabel(v.label, language)}: {szQty}
+                                </span>
+                              );
+                            })}
+                            {variants.length > 3 && (
+                              <span className="px-1 py-0.5 text-[9px] font-mono text-[#64748B]">
+                                +{variants.length - 3}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       <div className="flex items-baseline justify-between gap-1.5 pt-0.5">
@@ -1267,10 +1299,14 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                         initial={
                           prefersReducedMotion || badgeBounceNonce === 0
                             ? false
-                            : { scale: 0.35, y: 6, rotate: -14 }
+                            : { scale: 0.55, y: 4 }
                         }
-                        animate={{ scale: 1, y: 0, rotate: 0 }}
-                        transition={{ type: 'spring', stiffness: 620, damping: 11, mass: 0.72 }}
+                        animate={
+                          prefersReducedMotion || badgeBounceNonce === 0
+                            ? { scale: 1, y: 0 }
+                            : { scale: [0.55, 1.48, 0.84, 1.2, 0.95, 1], y: [4, -5, 1, -2, 0, 0] }
+                        }
+                        transition={{ duration: 0.56, times: [0, 0.3, 0.54, 0.74, 0.88, 1], ease: 'easeOut' }}
                         className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-[#07162B] font-mono text-[11px] font-extrabold flex items-center justify-center shadow"
                       >
                         {cart.length}
@@ -1435,6 +1471,50 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
             />
           </div>
 
+          {/* Cart Items Header with Bouncing Item Count Badge */}
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <div className="flex items-center gap-2">
+              <div className="relative inline-flex items-center justify-center w-7 h-7 rounded-lg bg-[#0A2240]/8 dark:bg-slate-800 text-[#0A2240] dark:text-[#5EEAD4]">
+                <ShoppingBag className="w-3.5 h-3.5" />
+                {cart.length > 0 && !prefersReducedMotion && badgeBounceNonce > 0 && (
+                  <motion.span
+                    key={`panel-badge-ring-${badgeBounceNonce}`}
+                    initial={{ scale: 0.8, opacity: 0.85 }}
+                    animate={{ scale: 2, opacity: 0 }}
+                    transition={{ duration: 0.45, ease: 'easeOut' }}
+                    className="pointer-events-none absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] rounded-full border-2 border-[#F59E0B]"
+                    aria-hidden="true"
+                  />
+                )}
+                {cart.length > 0 && (
+                  <motion.span
+                    key={`panel-badge-${badgeBounceNonce}`}
+                    initial={
+                      prefersReducedMotion || badgeBounceNonce === 0
+                        ? false
+                        : { scale: 0.55, y: 3 }
+                    }
+                    animate={
+                      prefersReducedMotion || badgeBounceNonce === 0
+                        ? { scale: 1, y: 0 }
+                        : { scale: [0.55, 1.48, 0.84, 1.2, 0.95, 1], y: [3, -4, 1, -2, 0, 0] }
+                    }
+                    transition={{ duration: 0.56, times: [0, 0.3, 0.54, 0.74, 0.88, 1], ease: 'easeOut' }}
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-[#07162B] font-mono text-[10px] font-extrabold flex items-center justify-center shadow-sm tabular-nums"
+                  >
+                    {cart.length}
+                  </motion.span>
+                )}
+              </div>
+              <span className="text-xs font-bold text-[#0A2240] dark:text-white">
+                {tr(language, 'Bill Cart', 'బిల్ కార్ట్')}
+              </span>
+            </div>
+            <span className="text-[11px] font-mono font-semibold text-[#6D665E] dark:text-slate-400 tabular-nums">
+              {cart.length} {tr(language, 'items', 'వస్తువులు')} · {totalUnitsInCart} {tr(language, 'pcs', 'పీసులు')}
+            </span>
+          </div>
+
           {/* Cart Items with Images */}
           <div ref={cartListRef} className="space-y-2.5 max-h-72 overflow-y-auto overflow-x-hidden pr-0.5">
             <AnimatePresence mode="popLayout" initial={false}>
@@ -1526,6 +1606,24 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                               <span className="px-1.5 py-0.5 rounded bg-[#E5DDD3]/60 dark:bg-slate-800 text-[#0A2240] dark:text-slate-200 font-semibold">
                                 {tr(language, 'Fixed', 'స్థిర ధర')}: ₹{fixedPrice.toFixed(2)}
                               </span>
+                              {matchedProd && (() => {
+                                const szStock = item.variantLabel
+                                  ? getVariantStock(matchedProd, item.variantLabel)
+                                  : null;
+                                const availQty = szStock !== null ? szStock : Number(matchedProd.stock || 0);
+                                const exceeds = item.quantity > availQty;
+                                return (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded font-semibold ${
+                                      availQty <= 0 || exceeds
+                                        ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                        : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                    }`}
+                                  >
+                                    {tr(language, 'Qty Avail', 'స్టాక్')}: {availQty}
+                                  </span>
+                                );
+                              })()}
                               {reducePerPc > 0 && (
                                 <span className="px-1.5 py-0.5 rounded bg-[#E7F6EC] dark:bg-emerald-950/60 text-[#15803D] dark:text-emerald-300 font-semibold">
                                   -₹{reducePerPc.toFixed(2)}/{tr(language, 'pc', 'పీస్')}
@@ -1983,7 +2081,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 36, opacity: 0, scale: 0.95 }}
             transition={{ type: 'spring', stiffness: 420, damping: 28 }}
-            className="lg:hidden fixed bottom-[70px] inset-x-3 z-30"
+            className="lg:hidden fixed bottom-[86px] inset-x-3 z-30"
           >
             <button
               type="button"
@@ -2019,10 +2117,14 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                     initial={
                       prefersReducedMotion || badgeBounceNonce === 0
                         ? false
-                        : { scale: 0.35, y: 6, rotate: -14 }
+                        : { scale: 0.55, y: 4 }
                     }
-                    animate={{ scale: 1, y: 0, rotate: 0 }}
-                    transition={{ type: 'spring', stiffness: 620, damping: 11, mass: 0.72 }}
+                    animate={
+                      prefersReducedMotion || badgeBounceNonce === 0
+                        ? { scale: 1, y: 0 }
+                        : { scale: [0.55, 1.48, 0.84, 1.2, 0.95, 1], y: [4, -5, 1, -2, 0, 0] }
+                    }
+                    transition={{ duration: 0.56, times: [0, 0.3, 0.54, 0.74, 0.88, 1], ease: 'easeOut' }}
                     className="absolute -top-1.5 -right-1.5 min-w-[22px] h-[22px] px-1 rounded-full bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-[#07162B] font-mono text-[11px] font-extrabold flex items-center justify-center shadow-md"
                   >
                     {cart.length}
@@ -2258,27 +2360,54 @@ const ProductVariantSelectModal: React.FC<{
                   cart.find((c) => c.productId === product.id && (c.variantLabel || '') === v.label)
                     ?.quantity || 0;
                 const variantText = translateVariantLabel(v.label, language);
+                const sizeQty = getVariantStock(product, v.label);
+                const effectiveQty = sizeQty !== null ? sizeQty : Number(product.stock || 0);
+                const threshold = Number(product.lowStockThreshold ?? 5);
+                const isSizeOut = effectiveQty <= 0;
+                const isSizeLow = effectiveQty > 0 && effectiveQty <= threshold;
                 return (
                   <motion.button
                     key={v.label}
                     type="button"
                     whileTap={{ scale: 0.97 }}
                     onClick={() => onQuickAddVariant(v.label, v.price)}
-                    className={`w-full min-h-[54px] px-4 py-3 rounded-2xl border-2 flex items-center justify-between gap-3 text-left transition ${
+                    className={`w-full min-h-[56px] px-4 py-3 rounded-2xl border-2 flex items-center justify-between gap-3 text-left transition ${
                       inCartQty > 0
                         ? 'border-[#0F4C5C] bg-[#F0F9FA] dark:bg-cyan-950/30'
                         : 'border-[#E2DBD0] dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-[#0F4C5C] hover:bg-[#F8F7F4]'
                     }`}
                   >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-semibold text-base text-[#0B1F3A] dark:text-white truncate">
-                        {variantText}
-                      </span>
-                      {inCartQty > 0 && (
-                        <span className="text-xs font-mono font-bold text-[#C86D1F]">
-                          ×{inCartQty}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-base text-[#0B1F3A] dark:text-white truncate">
+                          {variantText}
                         </span>
-                      )}
+                        {inCartQty > 0 && (
+                          <span className="text-xs font-mono font-bold text-[#C86D1F]">
+                            ×{inCartQty}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums ${
+                            isSizeOut
+                              ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                              : isSizeLow
+                              ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                              : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {sizeQty !== null
+                            ? tr(language, `Qty: ${sizeQty}`, `స్టాక్: ${sizeQty}`)
+                            : tr(language, `Stock: ${effectiveQty}`, `స్టాక్: ${effectiveQty}`)}
+                        </span>
+                        {isSizeOut && (
+                          <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">
+                            {tr(language, 'Out of stock', 'స్టాక్ లేదు')}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <span className="font-mono text-base font-extrabold text-[#0E7490] dark:text-cyan-300 tabular-nums shrink-0">
                       ₹{v.price}
@@ -2514,11 +2643,19 @@ const ProductQuickAdjustBar: React.FC<{
           onChange={(e) => setSelectedVar(e.target.value)}
           className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-[#DFD8CE] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#0B1F3A] dark:text-slate-100 font-semibold"
         >
-          {variants.map((v) => (
-            <option key={v.label} value={v.label}>
-              {translateVariantLabel(v.label, language)} — {tr(language, 'Fixed', 'స్థిర')} ₹{v.price}
-            </option>
-          ))}
+          {variants.map((v) => {
+            const szQty = getVariantStock(product, v.label);
+            const qtyText =
+              szQty !== null
+                ? ` · ${tr(language, 'Qty', 'స్టాక్')}: ${szQty}`
+                : ` · ${tr(language, 'Stock', 'స్టాక్')}: ${product.stock}`;
+            return (
+              <option key={v.label} value={v.label}>
+                {translateVariantLabel(v.label, language)} — {tr(language, 'Fixed', 'స్థిర')} ₹{v.price}
+                {qtyText}
+              </option>
+            );
+          })}
         </select>
       )}
 
@@ -2565,8 +2702,21 @@ const ProductQuickAdjustBar: React.FC<{
         </div>
 
         <div>
-          <label className="block text-[11px] font-medium text-[#526071] dark:text-slate-400 mb-1">
-            {tr(language, 'Qty', 'పరిమాణం')}
+          <label className="flex items-center justify-between text-[11px] font-medium text-[#526071] dark:text-slate-400 mb-1">
+            <span>{tr(language, 'Qty', 'పరిమాణం')}</span>
+            {(() => {
+              const szQty = selectedVar ? getVariantStock(product, selectedVar) : null;
+              const avail = szQty !== null ? szQty : Number(product.stock || 0);
+              return (
+                <span
+                  className={`font-mono font-bold text-[10px] ${
+                    avail <= 0 ? 'text-rose-600' : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {tr(language, 'Avail', 'స్టాక్')}: {avail}
+                </span>
+              );
+            })()}
           </label>
           <input
             type="number"

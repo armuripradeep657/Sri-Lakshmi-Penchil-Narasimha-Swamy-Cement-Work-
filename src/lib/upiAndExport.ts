@@ -157,36 +157,39 @@ export async function generateA4InvoicePdf(params: {
     doc.addImage(wmLogoUrl, 'PNG', 55, 108, 100, 100);
   }
 
-  // Navy header bar
+  // Navy header bar + bronze accent rule
   doc.setFillColor(11, 31, 68);
   doc.rect(0, 0, 210, 36, 'F');
+  doc.setFillColor(154, 67, 7);
+  doc.rect(0, 36, 210, 1.4, 'F');
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16);
-  doc.text(translateBusinessName(business.name, 'en'), 14, 15);
+  doc.setFontSize(15);
+  doc.text(translateBusinessName(business.name, 'en'), 14, 14, { maxWidth: 126 });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
+  doc.setFontSize(8.5);
   const enProprietor = translateProprietor(business.proprietor, 'en');
   const enAddress = translateAddress(business.address, 'en');
   const contactLine = [
     enProprietor ? `Proprietor: ${enProprietor}` : '',
     business.phone ? `Ph: ${business.phone}` : '',
+    business.gstin ? `GSTIN: ${business.gstin}` : '',
   ]
     .filter(Boolean)
     .join('  |  ');
-  doc.text(contactLine, 14, 22);
+  doc.text(contactLine, 14, 22, { maxWidth: 132 });
   if (enAddress) {
-    doc.text(enAddress, 14, 28);
+    doc.text(enAddress, 14, 28, { maxWidth: 132 });
   }
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text('INVOICE', 196, 15, { align: 'right' });
+  doc.setFontSize(13.5);
+  doc.text('TAX INVOICE', 196, 15, { align: 'right' });
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.text(`Bill #: ${bill.billNumber}`, 196, 22, { align: 'right' });
+  doc.setFontSize(9);
+  doc.text(`Invoice #: ${bill.billNumber}`, 196, 22, { align: 'right' });
   doc.text(`Date: ${formatTimestamp(bill.createdAt).toLocaleString('en-IN')}`, 196, 28, { align: 'right' });
 
   // Customer block
@@ -219,7 +222,7 @@ export async function generateA4InvoicePdf(params: {
 
   autoTable(doc, {
     startY: 70,
-    head: [['#', 'Product & Specification', 'Qty', 'Rate (₹)', 'Disc (₹)', 'Total (₹)']],
+    head: [['#', 'Product & Specification', 'Qty', 'Rate (Rs.)', 'Disc (Rs.)', 'Total (Rs.)']],
     body: tableRows,
     theme: 'grid',
     headStyles: { fillColor: [11, 31, 68], textColor: 255, fontSize: 9 },
@@ -246,6 +249,25 @@ export async function generateA4InvoicePdf(params: {
     doc.text(`Discount:`, 140, y);
     doc.text(`- Rs. ${bill.discountAmount.toFixed(2)}`, 196, y, { align: 'right' });
     y += 6;
+  }
+
+  if ((bill.totalTax || 0) > 0) {
+    if (bill.gstType === 'CGST_SGST' && ((bill.cgstAmount || 0) > 0 || (bill.sgstAmount || 0) > 0)) {
+      doc.text(`CGST:`, 140, y);
+      doc.text(`+ Rs. ${(bill.cgstAmount || 0).toFixed(2)}`, 196, y, { align: 'right' });
+      y += 6;
+      doc.text(`SGST:`, 140, y);
+      doc.text(`+ Rs. ${(bill.sgstAmount || 0).toFixed(2)}`, 196, y, { align: 'right' });
+      y += 6;
+    } else if (bill.gstType === 'IGST' && (bill.igstAmount || 0) > 0) {
+      doc.text(`IGST:`, 140, y);
+      doc.text(`+ Rs. ${(bill.igstAmount || 0).toFixed(2)}`, 196, y, { align: 'right' });
+      y += 6;
+    } else {
+      doc.text(`GST / Tax:`, 140, y);
+      doc.text(`+ Rs. ${(bill.totalTax || 0).toFixed(2)}`, 196, y, { align: 'right' });
+      y += 6;
+    }
   }
 
   if ((bill.labourCharge || 0) > 0) {

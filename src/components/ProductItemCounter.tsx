@@ -8,24 +8,35 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
+  Minus,
   PackageCheck,
+  Plus,
   RefreshCw,
   ScanLine,
   Send,
   ShieldCheck,
+  Smartphone,
   Upload,
   X,
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../lib/apiClient';
 import { formatTimestamp } from '../lib/firebase';
-import { formatAppDate, tr, translateProductName } from '../lib/i18n';
+import { formatAppDate, tr, translateProductName, translateVariantLabel } from '../lib/i18n';
+import { getVariantStock, parseVariants } from '../lib/seedData';
 import { ApprovalRequest, Language, Product } from '../types/billing';
+import {
+  CountBoxDetection,
+  CountOverlayViewer,
+  CountRoiRect,
+  DEFAULT_COUNT_ROI,
+} from './CountOverlayViewer';
 
 export interface CountedItemGroup {
   label: string;
   count: number;
   matchedProductId: string;
+  matchedVariantLabel?: string;
   confidence: 'high' | 'medium' | 'low';
   notes: string;
 }
@@ -35,6 +46,13 @@ export interface ItemCountResult {
   confidence: 'high' | 'medium' | 'low';
   summary: string;
   items: CountedItemGroup[];
+  detections?: Array<{
+    ymin: number;
+    xmin: number;
+    ymax: number;
+    xmax: number;
+    label: string;
+  }>;
 }
 
 export interface ProductItemCounterProps {
@@ -48,7 +66,8 @@ export interface ProductItemCounterProps {
     productId: string,
     quantityChange: number,
     type: 'restock' | 'adjustment' | 'return',
-    note: string
+    note: string,
+    options?: { variantLabel?: string; mode?: 'add' | 'set'; exactQuantity?: number }
   ) => Promise<void>;
   onStaffRequestApproval?: (params: {
     productId: string;
@@ -98,11 +117,76 @@ async function compressPhotoForCount(source: File | string): Promise<string> {
         return;
       }
       ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', 0.85));
+      resolve(canvas.toDataURL('image/jpeg', 0.88));
     };
     img.onerror = () => reject(new Error('Could not decode selected photo.'));
     img.src = dataUrl;
   });
+}
+
+async function cropPhotoToRoi(photoDataUrl: string, roi: CountRoiRect): Promise<string> {
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const srcW = img.width || 1000;
+      const srcH = img.height || 1000;
+      const sx = Math.max(0, Math.round(roi.x * srcW));
+      const sy = Math.max(0, Math.round(roi.y * srcH));
+      const sw = Math.max(32, Math.min(srcW - sx, Math.round(roi.w * srcW)));
+      const sh = Math.max(32, Math.min(srcH - sy, Math.round(roi.h * srcH)));
+
+      const maxDim = 1400;
+      let outW = sw;
+      let outH = sh;
+      if (outW > maxDim || outH > maxDim) {
+        if (outW >= outH) {
+          outH = Math.round((outH * maxDim) / outW);
+          outW = maxDim;
+        } else {
+          outW = Math.round((outW * maxDim) / outH);
+          outH = maxDim;
+        }
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(photoDataUrl);
+        return;
+      }
+      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+      resolve(canvas.toDataURL('image/jpeg', 0.88));
+    };
+    img.onerror = () => resolve(photoDataUrl);
+    img.src = photoDataUrl;
+  });
+}
+
+function sortDetectionsRowMajor(boxes: CountBoxDetection[]): CountBoxDetection[] {
+  if (boxes.length <= 1) return boxes;
+  const heights = boxes.map((b) => b.ymax - b.ymin).sort((a, b) => a - b);
+  const medianH = heights[Math.floor(heights.length / 2)] || 40;
+  const rowTolerance = Math.max(12, medianH * 0.52);
+  const byTop = [...boxes].sort((a, b) => (a.ymin + a.ymax) / 2 - (b.ymin + b.ymax) / 2);
+  const rows: CountBoxDetection[][] = [];
+  for (const box of byTop) {
+    const cy = (box.ymin + box.ymax) / 2;
+    const lastRow = rows[rows.length - 1];
+    if (!lastRow) {
+      rows.push([box]);
+    } else {
+      const rowAvgCy =
+        lastRow.reduce((sum, item) => sum + (item.ymin + item.ymax) / 2, 0) / lastRow.length;
+      if (Math.abs(cy - rowAvgCy) <= rowTolerance) {
+        lastRow.push(box);
+      } else {
+        rows.push([box]);
+      }
+    }
+  }
+  return rows.flatMap((r) => r.sort((a, b) => (a.xmin + a.xmax) / 2 - (b.xmin + b.xmax) / 2));
 }
 
 export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
@@ -122,6 +206,10 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
 
   const [photoPreview, setPhotoPreview] = useState<string | null>(null);
+  const [roi, setRoi] = useState<CountRoiRect>(DEFAULT_COUNT_ROI);
+  const [roiDirty, setRoiDirty] = useState(false);
+  const [detections, setDetections] = useState<CountBoxDetection[]>([]);
+  const [detectionHistory, setDetectionHistory] = useState<CountBoxDetection[][]>([]);
   const [counting, setCounting] = useState(false);
   const [countError, setCountError] = useState<string | null>(null);
   const [result, setResult] = useState<ItemCountResult | null>(null);
@@ -129,6 +217,7 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
   // Stock update / Staff request state
   const [showStockAction, setShowStockAction] = useState(mode === 'admin');
   const [selectedProductId, setSelectedProductId] = useState<string>('');
+  const [selectedVariantLabel, setSelectedVariantLabel] = useState<string>('');
   const [stockMode, setStockMode] = useState<'set' | 'add'>('set');
   const [editableCount, setEditableCount] = useState<string>('0');
   const [stockNote, setStockNote] = useState<string>('');
@@ -147,6 +236,8 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
       streamRef.current = null;
     }
     if (videoRef.current) {
+      videoRef.current.onloadedmetadata = null;
+      videoRef.current.oncanplay = null;
       videoRef.current.srcObject = null;
     }
     setCameraReady(false);
@@ -158,46 +249,86 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
       return;
     }
     let cancelled = false;
+    let readyPollTimer: number | null = null;
     setCameraError(null);
     setCameraReady(false);
 
-    const startStream = async () => {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setCameraError(
-          tr(
-            language,
-            'Live camera is not supported on this browser. Tap "Upload Photo" or "Take Photo" below.',
-            'ఈ బ్రౌజర్‌లో లైవ్ కెమెరా అందుబాటులో లేదు. కింది "ఫోటో అప్‌లోడ్" లేదా "ఫోటో తీయండి" నొక్కండి.'
-          )
-        );
-        return;
-      }
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
+    const requestCameraStream = async (): Promise<MediaStream> => {
+      const attempts: MediaStreamConstraints[] = [
+        {
           video: {
             facingMode: { ideal: facingMode },
             width: { ideal: 1280 },
             height: { ideal: 720 },
           },
           audio: false,
-        });
+        },
+        {
+          video: { facingMode },
+          audio: false,
+        },
+        {
+          video: true,
+          audio: false,
+        },
+      ];
+      let lastErr: unknown = null;
+      for (const constraints of attempts) {
+        try {
+          return await navigator.mediaDevices.getUserMedia(constraints);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('Camera unavailable');
+    };
+
+    const startStream = async () => {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setCameraError(
+          tr(
+            language,
+            'Live browser camera is unavailable here. Tap "Take Photo (Camera)" or "Upload Photo" to count items.',
+            'ఈ బ్రౌజర్‌లో లైవ్ కెమెరా అందుబాటులో లేదు. లెక్కించడానికి "ఫోన్ కెమెరాతో తీయండి" లేదా "ఫోటో అప్‌లోడ్" నొక్కండి.'
+          )
+        );
+        return;
+      }
+      try {
+        const stream = await requestCameraStream();
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play().catch(() => {});
-          setCameraReady(true);
+        const video = videoRef.current;
+        if (video) {
+          const markReadyIfHasFrame = () => {
+            if (!cancelled && video.videoWidth > 0 && video.videoHeight > 0) {
+              setCameraReady(true);
+              if (readyPollTimer) {
+                window.clearInterval(readyPollTimer);
+                readyPollTimer = null;
+              }
+            }
+          };
+          video.onloadedmetadata = () => {
+            void video.play().catch(() => {});
+            markReadyIfHasFrame();
+          };
+          video.oncanplay = markReadyIfHasFrame;
+          video.srcObject = stream;
+          await video.play().catch(() => {});
+          markReadyIfHasFrame();
+          readyPollTimer = window.setInterval(markReadyIfHasFrame, 200);
         }
       } catch {
         if (!cancelled) {
           setCameraError(
             tr(
               language,
-              'Camera permission denied or unavailable. Use "Upload Photo" to count items from a photo.',
-              'కెమెరా అనుమతి నిరాకరించబడింది లేదా అందుబాటులో లేదు. ఫోటో ద్వారా లెక్కించడానికి "ఫోటో అప్‌లోడ్" ఉపయోగించండి.'
+              'Live camera permission denied or unavailable. Use "Open Phone Camera App" below or "Upload Photo".',
+              'లైవ్ కెమెరా అనుమతి నిరాకరించబడింది లేదా అందుబాటులో లేదు. కింది "ఫోన్ కెమెరా యాప్" లేదా "ఫోటో అప్‌లోడ్" ఉపయోగించండి.'
             )
           );
         }
@@ -207,6 +338,7 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
     void startStream();
     return () => {
       cancelled = true;
+      if (readyPollTimer) window.clearInterval(readyPollTimer);
       stopCamera();
     };
   }, [cameraOpen, facingMode, language, stopCamera]);
@@ -216,15 +348,32 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
     [products, selectedProductId]
   );
 
+  const selectedProductVariants = useMemo(
+    () => (selectedProduct ? parseVariants(selectedProduct.variantsSummary) : []),
+    [selectedProduct]
+  );
+
   const runItemCount = useCallback(
-    async (imageDataUrl: string) => {
+    async (imageDataUrl: string, targetRoi?: CountRoiRect) => {
+      const activeRoi = targetRoi || DEFAULT_COUNT_ROI;
       setPhotoPreview(imageDataUrl);
+      if (targetRoi) {
+        setRoi(targetRoi);
+      } else {
+        setRoi(DEFAULT_COUNT_ROI);
+      }
+      setRoiDirty(false);
+      setDetections([]);
+      setDetectionHistory([]);
       setCounting(true);
       setCountError(null);
       setStockFeedback(null);
       setResult(null);
 
       try {
+        // Crop to the user's selected white ROI frame so Gemini focuses full resolution on the exact stack
+        const croppedDataUrl = await cropPhotoToRoi(imageDataUrl, activeRoi);
+
         const catalogPayload =
           mode === 'customer'
             ? undefined
@@ -234,10 +383,11 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
                 name: p.name,
                 nameTe: p.nameTe,
                 category: p.category,
+                variantsSummary: p.variantsSummary || '',
               }));
 
         const bodyPayload = {
-          imageDataUrl,
+          imageDataUrl: croppedDataUrl,
           catalog: catalogPayload,
           language,
           mode,
@@ -269,26 +419,55 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
           );
         }
 
+        // Map cropped 0..1000 bounding boxes back into full-photo 0..1000 coordinates
+        const rawBoxes = Array.isArray(data.detections) ? data.detections : [];
+        const mappedBoxes: CountBoxDetection[] = rawBoxes
+          .map((d: Record<string, unknown>, idx: number) => {
+            const ymin = Number(d.ymin);
+            const xmin = Number(d.xmin);
+            const ymax = Number(d.ymax);
+            const xmax = Number(d.xmax);
+            if (![ymin, xmin, ymax, xmax].every((n) => Number.isFinite(n))) return null;
+            return {
+              id: `det_${Date.now()}_${idx}`,
+              ymin: Math.max(0, Math.min(1000, Math.round((activeRoi.y + (ymin / 1000) * activeRoi.h) * 1000))),
+              xmin: Math.max(0, Math.min(1000, Math.round((activeRoi.x + (xmin / 1000) * activeRoi.w) * 1000))),
+              ymax: Math.max(0, Math.min(1000, Math.round((activeRoi.y + (ymax / 1000) * activeRoi.h) * 1000))),
+              xmax: Math.max(0, Math.min(1000, Math.round((activeRoi.x + (xmax / 1000) * activeRoi.w) * 1000))),
+              label: String(d.label || (language === 'te' ? 'వస్తువు' : 'Item')),
+            };
+          })
+          .filter((b: CountBoxDetection | null): b is CountBoxDetection => Boolean(b));
+
+        const sortedBoxes = sortDetectionsRowMajor(mappedBoxes);
+        setDetections(sortedBoxes);
+
+        const resolvedTotal =
+          sortedBoxes.length > 0 ? sortedBoxes.length : Number(data.totalCount || 0);
+
         const parsed: ItemCountResult = {
-          totalCount: Number(data.totalCount || 0),
+          totalCount: resolvedTotal,
           confidence:
             data.confidence === 'high' || data.confidence === 'low' ? data.confidence : 'medium',
           summary: String(data.summary || ''),
           items: Array.isArray(data.items) ? data.items : [],
+          detections: rawBoxes,
         };
         setResult(parsed);
-        setEditableCount(String(parsed.totalCount));
+        setEditableCount(String(resolvedTotal));
 
-        // Auto-select matched product if found (for Admin / Staff)
+        // Auto-select matched product & size if found (for Admin / Staff)
         if (mode !== 'customer') {
           const matchedItem = parsed.items.find((it) => it.matchedProductId);
           if (matchedItem?.matchedProductId) {
             setSelectedProductId(matchedItem.matchedProductId);
+            setSelectedVariantLabel(matchedItem.matchedVariantLabel || '');
             if (parsed.items.length > 1) {
               setEditableCount(String(matchedItem.count));
             }
           } else if (!selectedProductId && products.length > 0) {
             setSelectedProductId(products[0].id);
+            setSelectedVariantLabel('');
           }
           if (mode === 'admin') {
             setShowStockAction(true);
@@ -310,11 +489,91 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
     [language, mode, products, publicInvoiceToken, selectedProductId]
   );
 
+  const syncCountAfterManualEdit = useCallback((nextBoxes: CountBoxDetection[]) => {
+    setDetections(nextBoxes);
+    setEditableCount(String(nextBoxes.length));
+    setResult((prev) => {
+      if (!prev) {
+        return {
+          totalCount: nextBoxes.length,
+          confidence: 'high',
+          summary: '',
+          items: [],
+        };
+      }
+      const nextItems =
+        prev.items.length === 1
+          ? [{ ...prev.items[0], count: nextBoxes.length }]
+          : prev.items;
+      return {
+        ...prev,
+        totalCount: nextBoxes.length,
+        items: nextItems,
+      };
+    });
+  }, []);
+
+  const handleRemoveDetection = useCallback(
+    (id: string) => {
+      setDetectionHistory((hist) => [...hist.slice(-19), detections]);
+      const nextBoxes = detections.filter((b) => b.id !== id);
+      syncCountAfterManualEdit(nextBoxes);
+    },
+    [detections, syncCountAfterManualEdit]
+  );
+
+  const handleAddManualDetection = useCallback(
+    (normX: number, normY: number) => {
+      setDetectionHistory((hist) => [...hist.slice(-19), detections]);
+      // Match the typical box size of existing detections (or sensible default if empty)
+      const widths = detections.map((b) => b.xmax - b.xmin).sort((a, b) => a - b);
+      const heights = detections.map((b) => b.ymax - b.ymin).sort((a, b) => a - b);
+      const boxW = widths.length > 0 ? Math.max(45, Math.min(260, widths[Math.floor(widths.length / 2)])) : 110;
+      const boxH = heights.length > 0 ? Math.max(30, Math.min(180, heights[Math.floor(heights.length / 2)])) : 54;
+
+      const xmin = Math.max(0, Math.min(1000 - boxW, Math.round(normX - boxW / 2)));
+      const ymin = Math.max(0, Math.min(1000 - boxH, Math.round(normY - boxH / 2)));
+      const newBox: CountBoxDetection = {
+        id: `manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        ymin,
+        xmin,
+        ymax: Math.min(1000, ymin + boxH),
+        xmax: Math.min(1000, xmin + boxW),
+        label: detections[0]?.label || (language === 'te' ? 'వస్తువు' : 'Item'),
+        manual: true,
+      };
+      const nextBoxes = sortDetectionsRowMajor([...detections, newBox]);
+      syncCountAfterManualEdit(nextBoxes);
+    },
+    [detections, language, syncCountAfterManualEdit]
+  );
+
+  const handleUndoDetectionEdit = useCallback(() => {
+    if (detectionHistory.length === 0) return;
+    const prevSnapshot = detectionHistory[detectionHistory.length - 1];
+    setDetectionHistory((hist) => hist.slice(0, -1));
+    syncCountAfterManualEdit(prevSnapshot);
+  }, [detectionHistory, syncCountAfterManualEdit]);
+
   const handleCaptureFrame = async () => {
     const video = videoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) return;
+    if (!video) return;
+    // Wait briefly if mobile video frame dimensions are still initializing
+    if (!video.videoWidth || !video.videoHeight) {
+      await new Promise((r) => window.setTimeout(r, 250));
+    }
+    if (!video.videoWidth || !video.videoHeight) {
+      setCountError(
+        tr(
+          language,
+          'Camera preview is still loading. Try again or tap "Take Photo (Camera)".',
+          'కెమెరా ఇంకా లోడ్ అవుతోంది. మళ్లీ ప్రయత్నించండి లేదా "ఫోన్ కెమెరాతో తీయండి" నొక్కండి.'
+        )
+      );
+      return;
+    }
     const canvas = document.createElement('canvas');
-    const maxDim = 1400;
+    const maxDim = 1280;
     let w = video.videoWidth;
     let h = video.videoHeight;
     if (w > maxDim || h > maxDim) {
@@ -331,7 +590,7 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.drawImage(video, 0, 0, w, h);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
     setCameraOpen(false);
     await runItemCount(dataUrl);
   };
@@ -357,6 +616,7 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
     setEditableCount(String(group.count));
     if (group.matchedProductId) {
       setSelectedProductId(group.matchedProductId);
+      setSelectedVariantLabel(group.matchedVariantLabel || '');
     }
     if (mode !== 'customer') {
       setShowStockAction(true);
@@ -364,7 +624,12 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
   };
 
   const countedNumeric = Math.max(0, Math.round(Number(editableCount) || 0));
-  const currentStockNum = Number(selectedProduct?.stock || 0);
+  const trackedSizeStock = selectedVariantLabel
+    ? getVariantStock(selectedProduct, selectedVariantLabel)
+    : null;
+  const currentStockNum = selectedVariantLabel
+    ? Number(trackedSizeStock ?? 0)
+    : Number(selectedProduct?.stock || 0);
   const previewNewStock =
     stockMode === 'add' ? currentStockNum + countedNumeric : countedNumeric;
 
@@ -380,23 +645,31 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
     setSubmittingStock(true);
     setStockFeedback(null);
     try {
+      const sizeSuffix = selectedVariantLabel ? ` (${selectedVariantLabel})` : '';
       if (mode === 'admin' && onAdminUpdateStock) {
         const delta = stockMode === 'add' ? countedNumeric : countedNumeric - currentStockNum;
         const noteText =
           stockNote.trim() ||
-          `AI Scan/Photo Count: ${countedNumeric} item(s) (${stockMode === 'add' ? 'Added' : 'Set exact'})`;
+          `Camera/Photo Count${sizeSuffix}: ${countedNumeric} item(s) (${stockMode === 'add' ? 'Added' : 'Set exact'})`;
         await onAdminUpdateStock(
           selectedProduct.id,
           delta,
           stockMode === 'add' ? 'restock' : 'adjustment',
-          noteText
+          noteText,
+          selectedVariantLabel
+            ? {
+                variantLabel: selectedVariantLabel,
+                mode: stockMode,
+                exactQuantity: countedNumeric,
+              }
+            : undefined
         );
         setStockFeedback({
           type: 'ok',
           text: tr(
             language,
-            `Stock updated for ${translateProductName(selectedProduct, language)}: ${currentStockNum} → ${previewNewStock}`,
-            `${translateProductName(selectedProduct, language)} స్టాక్ నవీకరించబడింది: ${currentStockNum} → ${previewNewStock}`
+            `Stock updated for ${translateProductName(selectedProduct, language)}${sizeSuffix}: ${currentStockNum} → ${previewNewStock}`,
+            `${translateProductName(selectedProduct, language)}${sizeSuffix} స్టాక్ నవీకరించబడింది: ${currentStockNum} → ${previewNewStock}`
           ),
         });
         setStockNote('');
@@ -405,7 +678,7 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
           productId: selectedProduct.id,
           countedItems: countedNumeric,
           mode: stockMode,
-          countSummary: result?.summary || '',
+          countSummary: `${sizeSuffix ? `Size ${selectedVariantLabel} · ` : ''}${result?.summary || ''}`.trim(),
           reason: stockNote.trim(),
         });
         setStockFeedback({
@@ -530,8 +803,21 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
         </div>
       </div>
 
-      {/* Action Buttons: Live Camera Scan + Upload Photo */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+      {/* Action Buttons: Native Phone Camera + Live Camera Scan + Upload Photo */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <button
+          type="button"
+          onClick={() => {
+            setCountError(null);
+            cameraFallbackInputRef.current?.click();
+          }}
+          disabled={counting}
+          className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs sm:text-sm font-bold shadow-xs disabled:opacity-50 transition"
+        >
+          <Smartphone className="w-4 h-4 text-[#F4B459]" />
+          <span>{tr(language, 'Take Photo (Camera)', 'ఫోన్ కెమెరాతో తీయండి')}</span>
+        </button>
+
         <button
           type="button"
           onClick={() => {
@@ -539,13 +825,13 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
             setCameraOpen((prev) => !prev);
           }}
           disabled={counting}
-          className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs sm:text-sm font-bold shadow-xs disabled:opacity-50 transition"
+          className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#0F4C5C] hover:bg-[#0B3B48] text-white text-xs sm:text-sm font-bold shadow-xs disabled:opacity-50 transition"
         >
-          <Camera className="w-4 h-4 text-[#F4B459]" />
+          <Camera className="w-4 h-4 text-[#5EEAD4]" />
           <span>
             {cameraOpen
-              ? tr(language, 'Close Camera', 'కెమెరా మూసివేయి')
-              : tr(language, 'Scan Products with Camera', 'కెమెరాతో వస్తువులు స్కాన్ చేయి')}
+              ? tr(language, 'Close Live Camera', 'లైవ్ కెమెరా మూసివేయి')
+              : tr(language, 'Live Camera Scan', 'లైవ్ కెమెరా స్కాన్')}
           </span>
         </button>
 
@@ -556,7 +842,7 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
           className="min-h-[46px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-[#DFD7CC] dark:border-slate-700 bg-[#F6F1EA] dark:bg-slate-800 hover:bg-[#EFE8DF] dark:hover:bg-slate-700 text-[#0A2240] dark:text-white text-xs sm:text-sm font-bold disabled:opacity-50 transition"
         >
           <Upload className="w-4 h-4 text-[#9A4307]" />
-          <span>{tr(language, 'Upload Photo to Count', 'ఫోటో అప్‌లోడ్ చేసి లెక్కించు')}</span>
+          <span>{tr(language, 'Upload Photo', 'ఫోటో అప్‌లోడ్')}</span>
         </button>
 
         <input
@@ -595,12 +881,18 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
             <div className="relative">
               <video
                 ref={videoRef}
+                autoPlay
                 playsInline
                 muted
                 className="w-full max-h-[340px] object-cover bg-black"
               />
-              {/* Scanning frame corners */}
-              <div className="pointer-events-none absolute inset-4 border-2 border-dashed border-amber-300/60 rounded-xl" />
+              {/* CountAI-style white selection frame with 4 blue corner dots on live viewfinder */}
+              <div className="pointer-events-none absolute inset-5 border-2 border-white/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.28)]">
+                <span className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-[#3B82F6] border-2 border-white shadow" />
+                <span className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-[#3B82F6] border-2 border-white shadow" />
+                <span className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-[#3B82F6] border-2 border-white shadow" />
+                <span className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-[#3B82F6] border-2 border-white shadow" />
+              </div>
               <div className="absolute top-3 right-3 flex items-center gap-2">
                 <button
                   type="button"
@@ -622,7 +914,7 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
               <div className="p-3 bg-slate-900/95 flex items-center justify-between gap-3">
                 <span className="text-[11px] text-slate-300">
                   {cameraReady
-                    ? tr(language, 'Point at the stack/place & tap Capture', 'వస్తువుల వైపు కెమెరా చూపి క్యాప్చర్ నొక్కండి')
+                    ? tr(language, 'Align stack inside the white box & tap Capture', 'తెల్ల బాక్స్ లోపల వస్తువులను ఉంచి క్యాప్చర్ నొక్కండి')
                     : tr(language, 'Starting camera...', 'కెమెరా ప్రారంభమవుతోంది...')}
                 </span>
                 <button
@@ -640,59 +932,36 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
         </div>
       )}
 
-      {/* Photo Preview & Loading State */}
+      {/* Interactive CountAI-Style Numbered Bounding Box Photo Viewer */}
       {photoPreview && (
-        <div className="rounded-xl border border-[#E5DDD3] dark:border-slate-800 bg-[#FAF8F5] dark:bg-slate-950 p-3 flex flex-col sm:flex-row items-start sm:items-center gap-3.5">
-          <img
-            src={photoPreview}
-            alt={tr(language, 'Scanned area photo', 'స్కాన్ చేసిన ఫోటో')}
-            className="w-full sm:w-28 h-40 sm:h-24 rounded-lg object-cover border border-[#E5DDD3] dark:border-slate-700 shrink-0"
-          />
-          <div className="flex-1 min-w-0 space-y-1.5 w-full">
-            {counting ? (
-              <div className="flex items-center gap-2.5 text-xs font-semibold text-[#0A2240] dark:text-white">
-                <Loader2 className="w-4 h-4 animate-spin text-[#C86D1F] shrink-0" />
-                <span>
-                  {tr(
-                    language,
-                    'Analyzing photo & counting every visible item in that place...',
-                    'ఫోటోను పరిశీలించి అక్కడ ఉన్న ప్రతి వస్తువును లెక్కిస్తోంది...'
-                  )}
-                </span>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#2D3138] dark:text-slate-300 inline-flex items-center gap-1.5">
-                  <ImageIcon className="w-3.5 h-3.5 text-[#9A4307]" />
-                  {tr(language, 'Captured Photo Analyzed', 'ఫోటో విశ్లేషణ పూర్తయింది')}
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void runItemCount(photoPreview)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#DFD7CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-[#0A2240] dark:text-slate-200 hover:bg-[#F3EDE5]"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    {tr(language, 'Recount', 'మళ్లీ లెక్కించు')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPhotoPreview(null);
-                      setResult(null);
-                      setCountError(null);
-                      setStockFeedback(null);
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#6D665E] hover:text-[#C23B2B]"
-                  >
-                    <X className="w-3 h-3" />
-                    {tr(language, 'Clear', 'క్లియర్')}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+        <CountOverlayViewer
+          photoSrc={photoPreview}
+          detections={detections}
+          roi={roi}
+          roiDirty={roiDirty}
+          counting={counting}
+          fallbackCount={result?.totalCount ?? 0}
+          language={language}
+          onRoiChange={(next) => {
+            setRoi(next);
+            setRoiDirty(true);
+          }}
+          onRecount={() => void runItemCount(photoPreview, roi)}
+          onClear={() => {
+            setPhotoPreview(null);
+            setResult(null);
+            setDetections([]);
+            setDetectionHistory([]);
+            setRoi(DEFAULT_COUNT_ROI);
+            setRoiDirty(false);
+            setCountError(null);
+            setStockFeedback(null);
+          }}
+          onRemoveDetection={handleRemoveDetection}
+          onAddManualDetection={handleAddManualDetection}
+          onUndoEdit={handleUndoDetectionEdit}
+          canUndo={detectionHistory.length > 0}
+        />
       )}
 
       {/* Error Message */}
@@ -848,13 +1117,16 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                <div className="sm:col-span-2">
+                <div className={selectedProductVariants.length > 0 && mode === 'admin' ? '' : 'sm:col-span-2'}>
                   <label className="block font-medium text-[#6D665E] dark:text-slate-400 mb-1">
                     {tr(language, 'Select Product', 'ఉత్పత్తిని ఎంచుకోండి')}
                   </label>
                   <select
                     value={selectedProductId}
-                    onChange={(e) => setSelectedProductId(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedProductId(e.target.value);
+                      setSelectedVariantLabel('');
+                    }}
                     className="w-full px-3 py-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-white"
                   >
                     <option value="">{tr(language, '-- Choose Product --', '-- ఉత్పత్తిని ఎంచుకోండి --')}</option>
@@ -866,18 +1138,59 @@ export const ProductItemCounter: React.FC<ProductItemCounterProps> = ({
                   </select>
                 </div>
 
+                {selectedProductVariants.length > 0 && mode === 'admin' && (
+                  <div>
+                    <label className="block font-medium text-[#6D665E] dark:text-slate-400 mb-1">
+                      {tr(language, 'Size (Optional)', 'సైజు (ఐచ్ఛికం)')}
+                    </label>
+                    <select
+                      value={selectedVariantLabel}
+                      onChange={(e) => setSelectedVariantLabel(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-white"
+                    >
+                      <option value="">{tr(language, 'All / Total Product Stock', 'మొత్తం ఉత్పత్తి స్టాక్')}</option>
+                      {selectedProductVariants.map((v) => {
+                        const szStock = getVariantStock(selectedProduct, v.label);
+                        return (
+                          <option key={v.label} value={v.label}>
+                            {translateVariantLabel(v.label, language)}{szStock !== null ? ` (${szStock})` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label className="block font-medium text-[#6D665E] dark:text-slate-400 mb-1">
                     {tr(language, 'Counted Qty', 'లెక్కించిన సంఖ్య')}
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={1000000}
-                    value={editableCount}
-                    onChange={(e) => setEditableCount(e.target.value)}
-                    className="w-full px-3 py-2 font-mono font-bold rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-white"
-                  />
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setEditableCount(String(Math.max(0, countedNumeric - 1)))}
+                      aria-label={tr(language, 'Decrease count', 'సంఖ్య తగ్గించు')}
+                      className="p-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 hover:bg-[#EFEAE0]"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000000}
+                      value={editableCount}
+                      onChange={(e) => setEditableCount(e.target.value)}
+                      className="w-full text-center px-2 py-2 font-mono font-bold rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 text-[#0A2240] dark:text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setEditableCount(String(countedNumeric + 1))}
+                      aria-label={tr(language, 'Increase count', 'సంఖ్య పెంచు')}
+                      className="p-2 rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950 hover:bg-[#EFEAE0]"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
 

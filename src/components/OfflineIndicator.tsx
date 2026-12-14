@@ -39,7 +39,7 @@ export const OfflineIndicator: React.FC = () => {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 10, scale: 0.96 }}
           transition={{ duration: 0.2 }}
-          className={`fixed bottom-[74px] lg:bottom-4 left-3 z-40 max-w-[calc(100vw-24px)] sm:max-w-sm flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-lg ${
+          className={`fixed bottom-[88px] lg:bottom-4 left-3 z-40 max-w-[calc(100vw-24px)] sm:max-w-sm flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11px] font-semibold text-white shadow-lg ${
             notice.status === 'offline'
               ? 'bg-amber-600 shadow-amber-900/20'
               : notice.status === 'syncing'

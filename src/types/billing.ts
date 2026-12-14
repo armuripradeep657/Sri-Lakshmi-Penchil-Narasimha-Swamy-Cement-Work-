@@ -158,6 +158,7 @@ export interface Product {
   taxRate: number;
   unit?: string;
   variantsSummary?: string; // JSON-encoded or pipe-separated "6FT:620|6½FT:620"
+  variantStocksSummary?: string; // Pipe-separated per-size stock "6FT:20|6½FT:15|6⅛FT:13"
   imageUrl?: string;
   description?: string;
   isDeleted?: boolean;
@@ -349,6 +350,7 @@ export interface InventoryTransaction {
   authorizedEmails?: string[];
   productId: string;
   productName: string;
+  variantLabel?: string;
   type: 'sale' | 'restock' | 'adjustment' | 'return';
   quantityChange: number;
   previousStock: number;

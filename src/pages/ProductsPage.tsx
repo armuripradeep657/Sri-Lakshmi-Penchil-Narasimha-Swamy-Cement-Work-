@@ -27,7 +27,7 @@ import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../lib/apiClient';
 import { auth } from '../lib/firebase';
-import { parseVariants } from '../lib/seedData';
+import { getVariantStock, parseVariants } from '../lib/seedData';
 import { Product } from '../types/billing';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
 import { ModalPortal } from '../components/ModalPortal';
@@ -426,6 +426,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
                       variants.map((v) => {
                         const chipKey = `${product.id}::${v.label}`;
                         const isPressed = pressedSize?.key === chipKey;
+                        const sizeQty = getVariantStock(product, v.label);
                         return (
                           <motion.button
                             key={v.label}
@@ -448,6 +449,21 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
                               />
                             )}
                             {translateVariantLabel(v.label, language)}: ₹{v.price}
+                            {sizeQty !== null && (
+                              <span
+                                className={`ml-1.5 px-1 py-0.5 rounded text-[9px] font-bold ${
+                                  isPressed
+                                    ? 'bg-white/20 text-white'
+                                    : sizeQty <= 0
+                                    ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300'
+                                    : sizeQty <= (product.lowStockThreshold ?? 5)
+                                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300'
+                                    : 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300'
+                                }`}
+                              >
+                                {tr(language, 'Qty', 'స్టాక్')} {sizeQty}
+                              </span>
+                            )}
                           </motion.button>
                         );
                       })

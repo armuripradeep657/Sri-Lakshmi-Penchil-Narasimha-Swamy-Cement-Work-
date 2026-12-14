@@ -293,7 +293,7 @@ service cloud.firestore {
 
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'businessId', 'ownerUid', 'authorizedUids', 'productCode', 'name', 'category', 'purchasePrice', 'sellingPrice', 'stock', 'taxRate', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'businessId', 'ownerUid', 'authorizedUids', 'authorizedEmails', 'productCode', 'name', 'nameTe', 'category', 'barcode', 'purchasePrice', 'sellingPrice', 'stock', 'lowStockThreshold', 'taxRate', 'unit', 'variantsSummary', 'imageUrl', 'description', 'isDeleted', 'deletedAt', 'deletedAtMs', 'deleteExpiresAtMs', 'deletedByUid', 'deletedByName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'businessId', 'ownerUid', 'authorizedUids', 'authorizedEmails', 'productCode', 'name', 'nameTe', 'category', 'barcode', 'purchasePrice', 'sellingPrice', 'stock', 'lowStockThreshold', 'taxRate', 'unit', 'variantsSummary', 'variantStocksSummary', 'imageUrl', 'description', 'isDeleted', 'deletedAt', 'deletedAtMs', 'deleteExpiresAtMs', 'deletedByUid', 'deletedByName', 'createdAt', 'updatedAt']) &&
         isValidId(data.id) &&
         isValidId(data.businessId) &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
@@ -311,6 +311,7 @@ service cloud.firestore {
         data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100 &&
         (!('unit' in data) || data.unit == null || (data.unit is string && data.unit.size() <= 40)) &&
         (!('variantsSummary' in data) || data.variantsSummary == null || (data.variantsSummary is string && data.variantsSummary.size() <= 1000)) &&
+        (!('variantStocksSummary' in data) || data.variantStocksSummary == null || (data.variantStocksSummary is string && data.variantStocksSummary.size() <= 1500)) &&
         (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
         (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 600)) &&
         (!('isDeleted' in data) || data.isDeleted == null || data.isDeleted is bool) &&
@@ -508,7 +509,7 @@ service cloud.firestore {
 
     function isValidInventoryTransaction(data) {
       return data.keys().hasAll(['id', 'businessId', 'ownerUid', 'authorizedUids', 'productId', 'productName', 'type', 'quantityChange', 'previousStock', 'newStock', 'createdByUid', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'businessId', 'ownerUid', 'authorizedUids', 'authorizedEmails', 'productId', 'productName', 'type', 'quantityChange', 'previousStock', 'newStock', 'billId', 'billNumber', 'note', 'createdByUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'businessId', 'ownerUid', 'authorizedUids', 'authorizedEmails', 'productId', 'productName', 'variantLabel', 'type', 'quantityChange', 'previousStock', 'newStock', 'billId', 'billNumber', 'note', 'createdByUid', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.businessId) &&
         data.ownerUid is string && data.ownerUid.size() <= 128 &&
@@ -516,6 +517,7 @@ service cloud.firestore {
         hasValidAuthorizedEmails(data) &&
         isValidId(data.productId) &&
         data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 160 &&
+        (!('variantLabel' in data) || data.variantLabel == null || (data.variantLabel is string && data.variantLabel.size() <= 80)) &&
         data.type in ['sale', 'restock', 'adjustment', 'return'] &&
         data.quantityChange is number &&
         data.previousStock is number &&
@@ -810,6 +812,7 @@ service cloud.firestore {
     function isValidProductStockUpdate(data) {
       return data.stock is number &&
         data.stock >= -100000 &&
+        (!('variantStocksSummary' in data) || data.variantStocksSummary == null || (data.variantStocksSummary is string && data.variantStocksSummary.size() <= 1500)) &&
         data.updatedAt == request.time;
     }
 
@@ -1010,7 +1013,7 @@ service cloud.firestore {
         (
           isBusinessMember(existing().businessId) &&
           isValidProductStockUpdate(incoming()) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'variantStocksSummary', 'updatedAt'])
         ) ||
         (
           isBusinessAdmin(existing().businessId) &&
@@ -1028,10 +1031,10 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
           (
-            incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'variantStocksSummary', 'updatedAt']) ||
             (
               isProductManager(existing().businessId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['productCode', 'name', 'nameTe', 'category', 'barcode', 'purchasePrice', 'sellingPrice', 'stock', 'lowStockThreshold', 'taxRate', 'unit', 'variantsSummary', 'imageUrl', 'description', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['productCode', 'name', 'nameTe', 'category', 'barcode', 'purchasePrice', 'sellingPrice', 'stock', 'lowStockThreshold', 'taxRate', 'unit', 'variantsSummary', 'variantStocksSummary', 'imageUrl', 'description', 'updatedAt'])
             ) ||
             isBusinessAdmin(existing().businessId)
           )

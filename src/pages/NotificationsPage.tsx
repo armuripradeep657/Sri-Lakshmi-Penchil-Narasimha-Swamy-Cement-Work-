@@ -16,6 +16,8 @@ import {
   Smartphone,
   Trash2,
   UserCheck,
+  Volume2,
+  VolumeX,
   XCircle,
 } from 'lucide-react';
 import { useBillingData } from '../context/BillingDataContext';
@@ -23,6 +25,12 @@ import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency } from '../lib/upiAndExport';
 import { formatAppDate, tr, translateSystemText } from '../lib/i18n';
+import {
+  isLowStockSoundEnabled,
+  playLowStockAlertSound,
+  setLowStockSoundEnabled,
+  subscribeLowStockSoundPref,
+} from '../lib/lowStockSound';
 import {
   getMobileNotificationStatus,
   isEmbeddedPreviewIframe,
@@ -54,6 +62,7 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
     getMobileNotificationStatus()
   );
   const [mobileMuted, setMobileMuted] = useState<boolean>(() => isMobileNotificationMuted());
+  const [lowStockSoundOn, setLowStockSoundOn] = useState<boolean>(() => isLowStockSoundEnabled());
   const [mobileNotifBusy, setMobileNotifBusy] = useState(false);
   const iosNeedsInstall = useMemo(() => isIosSafariNotStandalone(), []);
   const inEmbeddedFrame = useMemo(() => isEmbeddedPreviewIframe(), []);
@@ -63,9 +72,11 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
       setMobilePerm(getMobileNotificationStatus());
       setMobileMuted(isMobileNotificationMuted());
     };
+    const unsubSound = subscribeLowStockSoundPref(setLowStockSoundOn);
     window.addEventListener('focus', syncPerm);
     document.addEventListener('visibilitychange', syncPerm);
     return () => {
+      unsubSound();
       window.removeEventListener('focus', syncPerm);
       document.removeEventListener('visibilitychange', syncPerm);
     };
@@ -385,6 +396,68 @@ export const NotificationsPage: React.FC<{ onNavigate: (page: NavPageId) => void
               {tr(language, 'Enable Mobile Notifications', 'మొబైల్ నోటిఫికేషన్లు ఆన్ చేయి')}
             </button>
           )}
+        </div>
+      </div>
+
+      {/* Audible Low-Stock Alert Sound Control Strip */}
+      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 p-3.5 sm:p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start gap-3 min-w-0">
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              lowStockSoundOn
+                ? 'bg-[#E7F6EC] dark:bg-emerald-950/50 border-[#C5E8D1] dark:border-emerald-900/60 text-[#15803D] dark:text-emerald-400'
+                : 'bg-[#F3EDE5] dark:bg-slate-800 border-[#E5DDD3] dark:border-slate-700 text-[#8A8279]'
+            }`}
+          >
+            {lowStockSoundOn ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+          </div>
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-bold text-[#0A2240] dark:text-white flex flex-wrap items-center gap-2">
+              <span>{tr(language, 'Audible Low-Stock Alert Sound', 'తక్కువ స్టాక్ అలర్ట్ శబ్దం')}</span>
+              <span
+                className={`text-[11px] font-semibold ${
+                  lowStockSoundOn
+                    ? 'text-[#15803D] dark:text-emerald-400'
+                    : 'text-[#8A8279]'
+                }`}
+              >
+                · {lowStockSoundOn ? tr(language, 'Active', 'యాక్టివ్') : tr(language, 'Muted', 'మ్యూట్')}
+              </span>
+            </div>
+            <p className="text-[11px] text-[#6D665E] dark:text-slate-400 mt-0.5 leading-snug">
+              {tr(
+                language,
+                'Automatically plays a clear alert chime whenever any product or size inventory drops below its minimum threshold.',
+                'ఏదైనా వస్తువు లేదా సైజ్ స్టాక్ కనీస పరిమితి కంటే తగ్గిన వెంటనే స్పష్టమైన హెచ్చరిక శబ్దం వినిపిస్తుంది.'
+              )}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void playLowStockAlertSound({ severity: 'low', force: true })}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-xs font-semibold transition"
+          >
+            <Volume2 className="w-3.5 h-3.5 text-amber-300" />
+            {tr(language, 'Test Sound', 'శబ్దం పరీక్షించు')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const next = !lowStockSoundOn;
+              setLowStockSoundEnabled(next);
+              setLowStockSoundOn(next);
+              if (next) {
+                void playLowStockAlertSound({ severity: 'low', force: true });
+              }
+            }}
+            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-800 hover:bg-[#F3EDE5] text-xs font-semibold text-[#0A2240] dark:text-slate-200 transition"
+          >
+            {lowStockSoundOn ? <VolumeX className="w-3.5 h-3.5 text-[#6D665E]" /> : <Volume2 className="w-3.5 h-3.5 text-[#15803D]" />}
+            {lowStockSoundOn ? tr(language, 'Mute', 'మ్యూట్') : tr(language, 'Enable', 'ఆన్ చేయి')}
+          </button>
         </div>
       </div>
 

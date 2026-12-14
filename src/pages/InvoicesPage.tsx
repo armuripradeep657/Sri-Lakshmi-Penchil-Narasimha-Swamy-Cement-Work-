@@ -6,9 +6,11 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FileDown,
   FileText,
   Link2Off,
   Link2,
+  Loader2,
   ScanBarcode,
   Search,
 } from 'lucide-react';
@@ -16,6 +18,7 @@ import { useBillingData } from '../context/BillingDataContext';
 import { useAuth } from '../context/AuthContext';
 import { formatTimestamp } from '../lib/firebase';
 import { formatCurrency, generateA4InvoicePdf } from '../lib/upiAndExport';
+import { generateTaxInvoiceRegisterPdf, getPdfFilenameDate } from '../lib/pdfReports';
 import { Bill } from '../types/billing';
 import { PostBillActionsModal } from '../components/InvoiceViews';
 import { AnimatedNumber, MotionCard } from '../components/MotionPrimitives';
@@ -30,6 +33,8 @@ export const InvoicesPage: React.FC = () => {
   const [selectedBill, setSelectedBill] = useState<Bill | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [exportingRegister, setExportingRegister] = useState(false);
+  const [downloadingBillId, setDownloadingBillId] = useState<string | null>(null);
 
   const invoiceSummary = useMemo(() => {
     const activeBills = bills.filter((b) => b.billStatus === 'active');
@@ -67,17 +72,41 @@ export const InvoicesPage: React.FC = () => {
 
   const handleDownload = async (bill: Bill) => {
     if (!business) return;
-    const items = billItems.filter((bi) => bi.billId === bill.id);
-    const pdf = await generateA4InvoicePdf({
-      bill,
-      items,
-      business,
-      settings: businessSettings,
-      upi: upiSetting,
-      products,
-      language,
-    });
-    pdf.save(`${bill.billNumber}_Tax_Invoice.pdf`);
+    setDownloadingBillId(bill.id);
+    try {
+      const items = billItems.filter((bi) => bi.billId === bill.id);
+      const pdf = await generateA4InvoicePdf({
+        bill,
+        items,
+        business,
+        settings: businessSettings,
+        upi: upiSetting,
+        products,
+        language,
+      });
+      pdf.save(`${bill.billNumber}_Tax_Invoice.pdf`);
+    } finally {
+      setDownloadingBillId(null);
+    }
+  };
+
+  const handleExportTaxInvoicesPdf = async () => {
+    if (!business || filtered.length === 0) return;
+    setExportingRegister(true);
+    try {
+      const filterLabel = search.trim()
+        ? `Filtered Invoices ("${search.trim()}")`
+        : 'All Tax Invoices';
+      const pdf = await generateTaxInvoiceRegisterPdf({
+        bills: filtered,
+        business,
+        settings: businessSettings,
+        filterLabel,
+      });
+      pdf.save(`Tax_Invoices_Report_${getPdfFilenameDate()}.pdf`);
+    } finally {
+      setExportingRegister(false);
+    }
   };
 
   const buildPortalUrl = (token: string) =>
@@ -179,13 +208,28 @@ export const InvoicesPage: React.FC = () => {
             className="w-full pl-9 pr-3 py-2 text-xs rounded-xl border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm"
           />
         </div>
-        <button
-          onClick={() => setScannerOpen(true)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] hover:bg-[#0A2240] text-white text-xs font-semibold shrink-0 transition"
-        >
-          <ScanBarcode className="w-4 h-4 text-amber-300" />
-          {tr(language, 'Verify Bill', 'బిల్ తనిఖీ')}
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleExportTaxInvoicesPdf}
+            disabled={!business || filtered.length === 0 || exportingRegister}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#0A2240]/20 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#FAF8F5] dark:hover:bg-slate-800 text-[#0A2240] dark:text-white text-xs font-semibold shadow-sm disabled:opacity-40 transition"
+          >
+            {exportingRegister ? (
+              <Loader2 className="w-4 h-4 animate-spin text-[#9A4307]" />
+            ) : (
+              <FileDown className="w-4 h-4 text-[#9A4307]" />
+            )}
+            {tr(language, 'Export Tax Invoices PDF', 'టాక్స్ ఇన్వాయిస్‌ల పీడీఎఫ్')}
+          </button>
+          <button
+            onClick={() => setScannerOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] hover:bg-[#0A2240] text-white text-xs font-semibold shrink-0 transition"
+          >
+            <ScanBarcode className="w-4 h-4 text-amber-300" />
+            {tr(language, 'Verify Bill', 'బిల్ తనిఖీ')}
+          </button>
+        </div>
       </div>
 
       <div className="bg-white dark:bg-slate-900 border border-[#E5DDD3] dark:border-slate-800 rounded-xl overflow-hidden">
@@ -267,10 +311,15 @@ export const InvoicesPage: React.FC = () => {
                         </button>
                         <button
                           onClick={() => handleDownload(bill)}
-                          title={tr(language, 'Download A4 PDF', 'ఏ4 పీడీఎఫ్ డౌన్‌లోడ్')}
-                          className="p-1.5 rounded border border-[#E5DDD3] dark:border-slate-700 hover:bg-[#F3EDE5] dark:hover:bg-slate-800"
+                          disabled={downloadingBillId === bill.id}
+                          title={tr(language, 'Export Tax Invoice PDF', 'టాక్స్ ఇన్వాయిస్ పీడీఎఫ్ డౌన్‌లోడ్')}
+                          className="p-1.5 rounded border border-[#E5DDD3] dark:border-slate-700 hover:bg-[#F3EDE5] dark:hover:bg-slate-800 disabled:opacity-40"
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          {downloadingBillId === bill.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
                         </button>
                         {isAdmin && (
                           <button

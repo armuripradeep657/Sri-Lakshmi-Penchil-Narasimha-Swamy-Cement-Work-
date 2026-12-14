@@ -37,6 +37,7 @@ import {
 import { AnimatedLogoBackdrop } from './components/AnimatedLogoBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LegalFooterLinks } from './components/LegalModals';
+import { LiquidGlassBottomNav } from './components/LiquidGlassBottomNav';
 import { MpinSetupGate } from './components/MpinSetupGate';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -52,8 +53,9 @@ import {
   sendDirectMobileNotification,
   syncAppBadge,
 } from './lib/mobileNotifications';
+import { installAudioUnlockListeners, playLowStockAlertSound } from './lib/lowStockSound';
 import { SecurityWarningEvent, subscribeSecurityWarnings } from './lib/securityGuard';
-import { getCopyrightNotice, resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './lib/seedData';
+import { getCopyrightNotice, parseVariantStocks, resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './lib/seedData';
 import { getDefaultProductImage, resolveProductImage } from './lib/productImages';
 import { formatCurrency } from './lib/upiAndExport';
 import {
@@ -298,11 +300,110 @@ const AuthenticatedShell: React.FC = () => {
     title: string;
     message: string;
     targetPage: NavPageId;
+    isLocalAlert?: boolean;
   } | null>(null);
   const deliveredNotifIdsRef = useRef<Set<string> | null>(null);
   const firstDeviceSeedDoneRef = useRef<boolean>(false);
   const appBootTimestampRef = useRef<number>(Date.now());
   const ownerAlertTimerRef = useRef<number | null>(null);
+  const prevProductStockRef = useRef<Map<string, { stock: number; variantStocks: Record<string, number> }> | null>(
+    null
+  );
+
+  // Unlock Web Audio context on first user gesture so real-time low-stock chimes always play
+  useEffect(() => {
+    return installAudioUnlockListeners();
+  }, []);
+
+  // Monitor live product & size inventory levels and play audible warning when stock drops below threshold
+  useEffect(() => {
+    if (products.length === 0) return;
+
+    const currentSnapshot = new Map<string, { stock: number; variantStocks: Record<string, number> }>();
+    for (const p of products) {
+      currentSnapshot.set(p.id, {
+        stock: Number(p.stock || 0),
+        variantStocks: parseVariantStocks(p.variantStocksSummary),
+      });
+    }
+
+    // Seed baseline on first load without playing historical alarms
+    if (prevProductStockRef.current === null) {
+      prevProductStockRef.current = currentSnapshot;
+      return;
+    }
+
+    const prevMap = prevProductStockRef.current;
+    let lowestTriggered: {
+      product: Product;
+      sizeLabel?: string;
+      remaining: number;
+      threshold: number;
+    } | null = null;
+
+    for (const p of products) {
+      const prev = prevMap.get(p.id);
+      if (!prev) continue;
+      const threshold = Number(p.lowStockThreshold ?? 10);
+      const nextStock = Number(p.stock || 0);
+
+      // Check total product stock dropping below/at minimum threshold
+      if (nextStock < prev.stock && nextStock <= threshold) {
+        if (!lowestTriggered || nextStock < lowestTriggered.remaining) {
+          lowestTriggered = { product: p, remaining: nextStock, threshold };
+        }
+      }
+
+      // Check individual tracked sizes dropping below/at minimum threshold
+      const nextVarMap = currentSnapshot.get(p.id)?.variantStocks || {};
+      for (const [sizeLbl, nextSzQty] of Object.entries(nextVarMap)) {
+        const prevSzQty = prev.variantStocks[sizeLbl];
+        if (typeof prevSzQty === 'number' && nextSzQty < prevSzQty && nextSzQty <= threshold) {
+          if (!lowestTriggered || nextSzQty < lowestTriggered.remaining) {
+            lowestTriggered = {
+              product: p,
+              sizeLabel: sizeLbl,
+              remaining: nextSzQty,
+              threshold,
+            };
+          }
+        }
+      }
+    }
+
+    prevProductStockRef.current = currentSnapshot;
+
+    if (lowestTriggered) {
+      const severity: 'low' | 'critical' = lowestTriggered.remaining <= 0 ? 'critical' : 'low';
+      void playLowStockAlertSound({ severity });
+
+      const itemName = translateProductName(lowestTriggered.product, language);
+      const sizeSuffix = lowestTriggered.sizeLabel
+        ? ` (${translateVariantLabel(lowestTriggered.sizeLabel, language)})`
+        : '';
+      const alertTitle =
+        severity === 'critical'
+          ? tr(language, `Out of Stock: ${itemName}${sizeSuffix}`, `స్టాక్ అయిపోయింది: ${itemName}${sizeSuffix}`)
+          : tr(language, `Low Stock Alert: ${itemName}${sizeSuffix}`, `తక్కువ స్టాక్ హెచ్చరిక: ${itemName}${sizeSuffix}`);
+      const alertMessage = tr(
+        language,
+        `Inventory dropped to ${lowestTriggered.remaining} (min threshold: ${lowestTriggered.threshold}).`,
+        `స్టాక్ ${lowestTriggered.remaining}కు పడిపోయింది (కనీస పరిమితి: ${lowestTriggered.threshold}).`
+      );
+
+      setOwnerLiveAlert({
+        id: `low_stock_live_${lowestTriggered.product.id}_${Date.now()}`,
+        title: alertTitle,
+        message: alertMessage,
+        targetPage: isAdmin ? 'inventory' : 'new-billing',
+        isLocalAlert: true,
+      });
+      if (ownerAlertTimerRef.current) window.clearTimeout(ownerAlertTimerRef.current);
+      ownerAlertTimerRef.current = window.setTimeout(() => {
+        setOwnerLiveAlert(null);
+      }, 7500);
+    }
+  }, [products, isAdmin, language]);
 
   useEffect(() => {
     if (notifications.length === 0) return;
@@ -362,7 +463,9 @@ const AuthenticatedShell: React.FC = () => {
     };
 
     // Deliver direct mobile OS notifications for every fresh real-time alert
+    let hasFreshLowStockNotif = false;
     for (const n of unseenFresh.slice(0, 4)) {
+      if (n.type === 'low_stock') hasFreshLowStockNotif = true;
       const targetPage = resolveTargetPage(n.type);
       void sendDirectMobileNotification({
         title: translateSystemText(n.title, language),
@@ -371,6 +474,9 @@ const AuthenticatedShell: React.FC = () => {
         page: targetPage,
         urgent: n.type === 'security_alert' || n.type === 'approval_request',
       });
+    }
+    if (hasFreshLowStockNotif) {
+      void playLowStockAlertSound({ severity: 'low' });
     }
 
     const latestFresh = unseenFresh[0];
@@ -782,7 +888,7 @@ const AuthenticatedShell: React.FC = () => {
         </header>
 
         {/* Page Container */}
-        <main className="flex-1 p-3 sm:p-4 lg:p-6 max-w-[1440px] w-full mx-auto space-y-4">
+        <main className="flex-1 p-3 pb-24 sm:p-4 sm:pb-24 lg:p-6 max-w-[1440px] w-full mx-auto space-y-4">
           {/* Live Hacker / Intrusion Security Warning Banner */}
           {liveSecurityWarning && (
             <div className="rounded-2xl bg-[#FCE8E6] border-2 border-[#C23B2B] px-4 py-3 shadow-sm flex items-start justify-between gap-3">
@@ -889,14 +995,12 @@ const AuthenticatedShell: React.FC = () => {
         </main>
       </div>
 
-      {/* Fixed Mobile Bottom Navigation (Staff: 5 Tabs including Settings/Counter, Admin: 6 Tabs) */}
-      <nav
-        className={`lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-[#E5DDD3] dark:border-slate-800 grid ${
-          isAdmin ? 'grid-cols-6' : 'grid-cols-5'
-        } min-h-[64px] pb-safe px-0.5 shadow-[0_-4px_18px_rgba(10,34,64,0.06)]`}
-      >
-        {(
-          (isAdmin
+      {/* Floating Liquid Glass Mobile Bottom Navigation (Staff: 5 Tabs, Admin: 6 Tabs) */}
+      <LiquidGlassBottomNav
+        activePage={activePage}
+        onNavigate={handleNavigate}
+        items={
+          isAdmin
             ? [
                 { id: 'new-billing', label: tr(language, 'Bill', 'బిల్'), icon: FilePlus2 },
                 { id: 'products', label: tr(language, 'Products', 'ఉత్పత్తులు'), icon: Package },
@@ -911,42 +1015,9 @@ const AuthenticatedShell: React.FC = () => {
                 { id: 'scanner', label: tr(language, 'Scanner', 'స్కానర్'), icon: ScanBarcode },
                 { id: 'settings', label: tr(language, 'Settings', 'సెట్టింగ్స్'), icon: Settings },
                 { id: 'profile', label: tr(language, 'Profile', 'ప్రొఫైల్'), icon: User },
-              ]) as Array<{
-            id: NavPageId;
-            label: string;
-            icon: React.ComponentType<{ className?: string }>;
-          }>
-        ).map((item) => {
-          const Icon = item.icon;
-          const active = activePage === item.id;
-          return (
-            <motion.button
-              key={item.id}
-              whileTap={{ scale: 0.88 }}
-              onClick={() => handleNavigate(item.id)}
-              className={`relative flex flex-col items-center justify-center gap-0.5 py-2 px-0 text-[10px] tracking-tight font-semibold transition-colors ${
-                active ? 'text-[#0F4C5C] dark:text-white' : 'text-[#64748B] dark:text-slate-400'
-              }`}
-            >
-              {active && (
-                <motion.span
-                  layoutId="slp-bottom-nav-indicator"
-                  transition={{ type: 'spring', stiffness: 500, damping: 34 }}
-                  className="absolute top-0 w-7 h-0.5 rounded-full bg-gradient-to-r from-[#0F4C5C] to-[#C86D1F]"
-                />
-              )}
-              <motion.span
-                animate={active ? { scale: 1.14, y: -1 } : { scale: 1, y: 0 }}
-                transition={{ type: 'spring', stiffness: 450, damping: 24 }}
-                className="inline-flex"
-              >
-                <Icon className="w-4 h-4" />
-              </motion.span>
-              <span className="leading-none whitespace-nowrap">{item.label}</span>
-            </motion.button>
-          );
-        })}
-      </nav>
+              ]
+        }
+      />
 
       {/* Mobile Full Drawer */}
       <AnimatePresence>
@@ -1085,7 +1156,7 @@ const AuthenticatedShell: React.FC = () => {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 22, scale: 0.95 }}
             transition={{ type: 'spring', stiffness: 460, damping: 28 }}
-            className="fixed bottom-[74px] lg:bottom-5 inset-x-3 sm:inset-x-auto sm:right-6 sm:w-[405px] z-40 rounded-2xl bg-gradient-to-r from-[#07162B] via-[#0B2542] to-[#0F4C5C] text-white border border-[#2DD4BF]/50 shadow-2xl shadow-[#07162B]/45 p-3 flex items-center justify-between gap-3"
+            className="fixed bottom-[88px] lg:bottom-5 inset-x-3 sm:inset-x-auto sm:right-6 sm:w-[405px] z-40 rounded-2xl bg-gradient-to-r from-[#07162B] via-[#0B2542] to-[#0F4C5C] text-white border border-[#2DD4BF]/50 shadow-2xl shadow-[#07162B]/45 p-3 flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="relative shrink-0">
@@ -1177,8 +1248,9 @@ const AuthenticatedShell: React.FC = () => {
                 onClick={() => {
                   const target = ownerLiveAlert.targetPage;
                   const alertId = ownerLiveAlert.id;
+                  const isLocal = ownerLiveAlert.isLocalAlert;
                   setOwnerLiveAlert(null);
-                  void markNotificationRead(alertId);
+                  if (!isLocal) void markNotificationRead(alertId);
                   handleNavigate(target);
                 }}
                 className="px-2.5 py-1.5 rounded-xl bg-[#0A2240] hover:bg-[#13325B] text-white text-[11px] font-bold whitespace-nowrap"
@@ -1189,8 +1261,9 @@ const AuthenticatedShell: React.FC = () => {
                 type="button"
                 onClick={() => {
                   const alertId = ownerLiveAlert.id;
+                  const isLocal = ownerLiveAlert.isLocalAlert;
                   setOwnerLiveAlert(null);
-                  void markNotificationRead(alertId);
+                  if (!isLocal) void markNotificationRead(alertId);
                 }}
                 className="p-1.5 rounded-lg text-[#6D665E] hover:text-[#0A2240] dark:hover:text-slate-200"
                 aria-label={tr(language, 'Dismiss alert', 'హెచ్చరికను మూసివేయండి')}
