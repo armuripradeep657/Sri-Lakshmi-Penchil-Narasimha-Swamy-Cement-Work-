@@ -3,7 +3,7 @@ import { Bill, BillItem, Business, Language, Product, UpiSetting } from '../type
 import { formatTimestamp } from './firebase';
 import { resolveBusinessLogoUrl } from './seedData';
 import {
-  loadTransparentCompanyLogoDataUrl,
+  loadInvoiceCenterLogoDataUrl,
   resolveOwnerDisplay,
   resolveOwnerPhoneDisplay,
 } from './brandWatermark';
@@ -277,6 +277,164 @@ function drawRoundedRectPath(
   ctx.closePath();
 }
 
+function drawCurvedArcText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  cx: number,
+  cy: number,
+  radius: number,
+  position: 'top' | 'bottom',
+  anglePerChar: number
+): void {
+  const chars = Array.from(text);
+  if (chars.length === 0) return;
+  const totalSpan = anglePerChar * (chars.length - 1);
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    if (position === 'top') {
+      const theta = -Math.PI / 2 - totalSpan / 2 + i * anglePerChar;
+      ctx.save();
+      ctx.translate(cx + Math.cos(theta) * radius, cy + Math.sin(theta) * radius);
+      ctx.rotate(theta + Math.PI / 2);
+      ctx.fillText(ch, 0, 0);
+      ctx.restore();
+    } else {
+      const theta = Math.PI / 2 + totalSpan / 2 - i * anglePerChar;
+      ctx.save();
+      ctx.translate(cx + Math.cos(theta) * radius, cy + Math.sin(theta) * radius);
+      ctx.rotate(theta - Math.PI / 2);
+      ctx.fillText(ch, 0, 0);
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+}
+
+function drawSlpnscwAmountPaidStamp(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  params: {
+    amountText: string;
+    methodText: string;
+    dateText: string;
+    language: Language;
+  }
+): void {
+  const { amountText, methodText, dateText, language } = params;
+  const ink = '#15803D';
+  const deepInk = '#14532D';
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-0.19); // Authentic ~-11 degree hand-stamped tilt
+
+  // Subtle translucent ink tint inside the seal
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(21, 128, 61, 0.055)';
+  ctx.fill();
+
+  // Outer heavy rubber stamp ring
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(21, 128, 61, 0.92)';
+  ctx.lineWidth = 6;
+  ctx.stroke();
+
+  // Concentric inner thin ring
+  ctx.beginPath();
+  ctx.arc(0, 0, radius - 10, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(21, 128, 61, 0.84)';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+
+  // Inner dashed security ring
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 0.62, 0, Math.PI * 2);
+  ctx.setLineDash([4.5, 4.5]);
+  ctx.strokeStyle = 'rgba(21, 128, 61, 0.68)';
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.restore();
+
+  // Curved top company short stamp name: ★ SLPNSCW ★
+  ctx.fillStyle = 'rgba(21, 128, 61, 0.96)';
+  ctx.font = '900 22px "Plus Jakarta Sans", sans-serif';
+  drawCurvedArcText(ctx, '★ SLPNSCW ★', 0, 0, radius - 26, 'top', 0.19);
+
+  // Curved bottom official seal text
+  ctx.fillStyle = 'rgba(22, 101, 52, 0.88)';
+  ctx.font = '800 13px "Plus Jakarta Sans", sans-serif';
+  drawCurvedArcText(ctx, '• OFFICIAL SEAL •', 0, 0, radius - 22, 'bottom', 0.12);
+
+  // Verification checkmark medallion above ribbon
+  const chkY = -radius * 0.41;
+  ctx.beginPath();
+  ctx.arc(0, chkY, 13, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(21, 128, 61, 0.14)';
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-6, chkY + 0.5);
+  ctx.lineTo(-1.5, chkY + 5);
+  ctx.lineTo(7, chkY - 4.5);
+  ctx.stroke();
+
+  // Center horizontal stamp ribbon bar
+  const ribW = radius * 2.04;
+  const ribH = 52;
+  const ribX = -ribW / 2;
+  const ribY = -ribH / 2;
+  drawRoundedRectPath(ctx, ribX, ribY, ribW, ribH, 9);
+  ctx.fillStyle = 'rgba(245, 251, 246, 0.95)';
+  ctx.fill();
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 4;
+  ctx.stroke();
+
+  drawRoundedRectPath(ctx, ribX + 5, ribY + 5, ribW - 10, ribH - 10, 5);
+  ctx.strokeStyle = 'rgba(21, 128, 61, 0.72)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Bold AMOUNT PAID ribbon headline
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = deepInk;
+  ctx.font =
+    language === 'te'
+      ? '900 22px "Noto Sans Telugu", "Plus Jakarta Sans", sans-serif'
+      : '900 26px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(tr(language, 'AMOUNT PAID', 'చెల్లించబడింది'), 0, 1);
+
+  // Paid amount + payment method/date below ribbon
+  ctx.fillStyle = deepInk;
+  ctx.font = '800 18px "Plus Jakarta Sans", monospace';
+  ctx.fillText(amountText, 0, 44);
+
+  const subMeta = [methodText, dateText].filter(Boolean).join(' · ').slice(0, 26);
+  if (subMeta) {
+    ctx.fillStyle = 'rgba(22, 101, 52, 0.88)';
+    ctx.font = '700 11.5px "Plus Jakarta Sans", sans-serif';
+    ctx.fillText(subMeta, 0, 64);
+  }
+
+  ctx.restore();
+}
+
 export async function generateShareableBillImage(params: {
   bill: Bill;
   items: BillItem[];
@@ -337,7 +495,7 @@ export async function generateShareableBillImage(params: {
 
   const [logoImg, wmLogoDataUrl, qrImg] = await Promise.all([
     loadImageSafe(resolvedLogoSrc),
-    loadTransparentCompanyLogoDataUrl(resolvedLogoSrc, 0.16),
+    loadInvoiceCenterLogoDataUrl(0.62),
     qrPromise,
   ]);
   const wmLogoImg = wmLogoDataUrl ? await loadImageSafe(wmLogoDataUrl) : null;
@@ -763,7 +921,7 @@ export async function generateShareableBillImage(params: {
   ctx.stroke();
 
   // =========================================================================
-  // 8. MIDDLE COMPANY LOGO WATERMARK (Centered in Lower-Middle Body, No Box)
+  // 8. MIDDLE INVOICE BACKGROUND LOGO WATERMARK (Centered Golden Narasimha Arch)
   // =========================================================================
   const lowerStartY = y + tableTotalH + 28;
   const footerH = 112;
@@ -772,12 +930,19 @@ export async function generateShareableBillImage(params: {
   const barcodePillY = footerY - 52;
 
   if (wmLogoImg) {
-    const wmSize = 315;
-    const wmX = Math.round(width / 2 - wmSize / 2);
+    const aspect = wmLogoImg.naturalHeight / Math.max(1, wmLogoImg.naturalWidth);
+    const wmW = 470;
+    const wmH = Math.round(wmW * aspect);
+    const wmX = Math.round(width / 2 - wmW / 2);
+    // Vertically centered in the middle of the invoice body between header and footer
+    const idealCenterY = Math.round((headerH + barcodePillY) / 2) + 26;
     const wmY = Math.round(
-      Math.max(lowerStartY + 120, barcodePillY - wmSize - 18)
+      Math.max(headerH + 40, Math.min(barcodePillY - wmH - 16, idealCenterY - wmH / 2))
     );
-    ctx.drawImage(wmLogoImg, wmX, wmY, wmSize, wmSize);
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.drawImage(wmLogoImg, wmX, wmY, wmW, wmH);
+    ctx.restore();
   }
 
   // =========================================================================
@@ -899,33 +1064,33 @@ export async function generateShareableBillImage(params: {
   ctx.textAlign = 'left';
 
   // =========================================================================
-  // 10. BOTTOM-LEFT FLOATING UPI QR CARD (OR AMOUNT PAID BADGE CARD)
+  // 10. BOTTOM-LEFT FLOATING UPI QR CARD (IF DUE) OR OFFICIAL SLPNSCW PAID STAMP
   // =========================================================================
   const qrCardX = marginX;
   const qrCardW = 266;
   const qrCardH = 352;
   const qrCardY = Math.min(barcodePillY - qrCardH - 22, Math.max(lowerStartY + 110, barcodePillY - qrCardH - 28));
 
-  const qrBorderGrad = ctx.createLinearGradient(qrCardX, qrCardY, qrCardX + qrCardW, qrCardY + qrCardH);
-  qrBorderGrad.addColorStop(0, '#27908B');
-  qrBorderGrad.addColorStop(0.55, '#DF764A');
-  qrBorderGrad.addColorStop(1, '#EC9C48');
-
-  ctx.save();
-  ctx.shadowColor = 'rgba(19, 52, 87, 0.14)';
-  ctx.shadowBlur = 18;
-  ctx.shadowOffsetY = 8;
-  drawRoundedRectPath(ctx, qrCardX, qrCardY, qrCardW, qrCardH, 20);
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fill();
-  ctx.restore();
-
-  drawRoundedRectPath(ctx, qrCardX, qrCardY, qrCardW, qrCardH, 20);
-  ctx.strokeStyle = isDue ? qrBorderGrad : '#248E72';
-  ctx.lineWidth = 3.2;
-  ctx.stroke();
-
   if (isDue && qrImg) {
+    const qrBorderGrad = ctx.createLinearGradient(qrCardX, qrCardY, qrCardX + qrCardW, qrCardY + qrCardH);
+    qrBorderGrad.addColorStop(0, '#27908B');
+    qrBorderGrad.addColorStop(0.55, '#DF764A');
+    qrBorderGrad.addColorStop(1, '#EC9C48');
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(19, 52, 87, 0.14)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 8;
+    drawRoundedRectPath(ctx, qrCardX, qrCardY, qrCardW, qrCardH, 20);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.restore();
+
+    drawRoundedRectPath(ctx, qrCardX, qrCardY, qrCardW, qrCardH, 20);
+    ctx.strokeStyle = qrBorderGrad;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
     // Mini QR icon + Scan QR to Pay Due header
     ctx.strokeStyle = '#133457';
     ctx.lineWidth = 2;
@@ -994,43 +1159,15 @@ export async function generateShareableBillImage(params: {
     ctx.fillText(tr(language, 'Scan & Pay via  UPI ▸', 'UPI ద్వారా స్కాన్ & చెల్లించండి ▸'), qrCardX + qrCardW / 2, qrCardY + qrCardH - 28);
     ctx.textAlign = 'left';
   } else {
-    // Fully Paid Badge inside bottom-left card
-    const midX = qrCardX + qrCardW / 2;
-    const midY = qrCardY + qrCardH / 2 - 22;
-    ctx.beginPath();
-    ctx.arc(midX, midY - 38, 44, 0, Math.PI * 2);
-    ctx.fillStyle = '#D8F2E5';
-    ctx.fill();
-    ctx.strokeStyle = '#16A34A';
-    ctx.lineWidth = 4;
-    ctx.stroke();
-
-    ctx.strokeStyle = '#16A34A';
-    ctx.lineWidth = 6;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(midX - 18, midY - 36);
-    ctx.lineTo(midX - 5, midY - 22);
-    ctx.lineTo(midX + 20, midY - 52);
-    ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#15803D';
-    ctx.font = '800 22px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(tr(language, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది'), midX, midY + 34);
-    ctx.fillStyle = '#133457';
-    ctx.font = '700 18px "Plus Jakarta Sans", monospace';
-    ctx.fillText(formatRs(bill.amountPaid), midX, midY + 66);
-    ctx.fillStyle = '#475569';
-    ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(
-      `${translatePaymentMethod(bill.paymentMethod, language)} · ${tr(language, 'No Due', 'బాకీ లేదు')}`,
-      midX,
-      midY + 96
-    );
-    ctx.textAlign = 'left';
+    // Official SLPNSCW circular rubber stamp directly stamped in the bottom-left paid area
+    const stampCx = qrCardX + qrCardW / 2 + 6;
+    const stampCy = qrCardY + qrCardH / 2 + 12;
+    drawSlpnscwAmountPaidStamp(ctx, stampCx, stampCy, 118, {
+      amountText: formatRs(bill.amountPaid || bill.grandTotal),
+      methodText: translatePaymentMethod(bill.paymentMethod, language),
+      dateText,
+      language,
+    });
   }
 
   // =========================================================================

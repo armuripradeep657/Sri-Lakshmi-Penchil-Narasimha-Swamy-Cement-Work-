@@ -31,11 +31,13 @@ import { getDefaultProductImage, resolveProductImage } from '../lib/productImage
 import { formatTimestamp } from '../lib/firebase';
 import { resolveBusinessLogoUrl } from '../lib/seedData';
 import {
-  loadTransparentCompanyLogoDataUrl,
+  INVOICE_CENTER_LOGO_URL,
+  loadInvoiceCenterLogoDataUrl,
   resolveOwnerDisplay,
   resolveOwnerPhoneDisplay,
 } from '../lib/brandWatermark';
 import { InvoiceWatermarkOverlay } from './InvoiceWatermarkOverlay';
+import { AmountPaidStamp } from './AmountPaidStamp';
 import {
   buildWhatsAppDirectUrl,
   buildWhatsAppReceiptText,
@@ -629,13 +631,13 @@ export const A4GeometricPrintSheet: React.FC<{
 
   useEffect(() => {
     let active = true;
-    loadTransparentCompanyLogoDataUrl(companyLogoSrc, 0.22).then((url) => {
+    loadInvoiceCenterLogoDataUrl(0.62).then((url) => {
       if (active && url) setWatermarkUrl(url);
     });
     return () => {
       active = false;
     };
-  }, [companyLogoSrc]);
+  }, []);
 
   const bizName = translateBusinessName(business.name, language);
   const ownerDisplay = resolveOwnerDisplay(business.proprietor, language);
@@ -736,20 +738,20 @@ export const A4GeometricPrintSheet: React.FC<{
 
       {/* Warm Ivory-Cream Main Body */}
       <div className="relative flex-1 bg-gradient-to-b from-[#FCFBF8] via-[#FAF4E8] to-[#F4E9D6] px-7 pt-6 pb-14">
-        {/* Centered Transparent Company Logo Watermark (No Box) */}
-        {watermarkUrl && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none select-none absolute inset-x-0 bottom-10 flex justify-center z-0"
-          >
-            <img
-              src={watermarkUrl}
-              alt=""
-              className="w-64 h-64 object-contain opacity-95"
-              loading="eager"
-            />
-          </div>
-        )}
+        {/* Centered Transparent Golden Narasimha Arch Logo Watermark (Middle of Invoice) */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute inset-0 flex items-center justify-center z-0"
+        >
+          <img
+            src={watermarkUrl || INVOICE_CENTER_LOGO_URL}
+            alt=""
+            className={`w-[360px] h-auto max-w-[78%] object-contain mix-blend-multiply ${
+              watermarkUrl ? 'opacity-95' : 'opacity-[0.28]'
+            }`}
+            loading="eager"
+          />
+        </div>
 
         <div className="relative z-10 space-y-5">
           {/* CUSTOMER Card */}
@@ -886,21 +888,14 @@ export const A4GeometricPrintSheet: React.FC<{
                   </div>
                 </div>
               ) : (
-                <div className="rounded-2xl p-[2.5px] bg-gradient-to-br from-[#15803D] to-[#25918C]">
-                  <div className="bg-[#ECFDF5] rounded-[14px] p-4 flex items-center gap-3">
-                    <CheckCircle2 className="w-9 h-9 text-[#15803D] shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-sm font-extrabold text-[#166534] tracking-wide">
-                        {tr(language, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}
-                      </div>
-                      <div className="text-xs font-mono font-bold text-[#15803D] mt-0.5 tabular-nums">
-                        {fmtRs(bill.amountPaid || bill.grandTotal)} · {payMethod}
-                      </div>
-                      <div className="text-[10.5px] text-[#15803D]/90 mt-0.5">
-                        {tr(language, 'Settled in full · No balance due', 'పూర్తిగా చెల్లించబడింది · బాకీ లేదు')}
-                      </div>
-                    </div>
-                  </div>
+                <div className="flex flex-col items-center justify-center py-2">
+                  <AmountPaidStamp
+                    amountText={fmtRs(bill.amountPaid || bill.grandTotal)}
+                    methodText={payMethod}
+                    dateText={dateDisplay}
+                    language={language}
+                    size="lg"
+                  />
                 </div>
               )}
             </div>
@@ -1291,19 +1286,14 @@ export const A4InvoicePreview: React.FC<{
                     )}
                   </div>
                 ) : (
-                  <div className="inline-flex items-center gap-3 p-4 rounded-xl border border-[#C5E8D1] bg-[#E7F6EC]">
-                    <CheckCircle2 className="w-8 h-8 text-[#15803D] shrink-0" />
-                    <div>
-                      <div className="text-sm font-bold text-emerald-800">
-                        {tr(language, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}
-                      </div>
-                      <div className="text-xs text-[#15803D] font-mono">
-                        {formatCurrency(bill.amountPaid)} · {payMethod}
-                      </div>
-                      <div className="text-[11px] text-[#15803D] mt-0.5">
-                        {tr(language, 'Settled in full · No due remaining', 'పూర్తిగా చెల్లించబడింది · బాకీ లేదు')}
-                      </div>
-                    </div>
+                  <div className="inline-flex items-center gap-4 py-1">
+                    <AmountPaidStamp
+                      amountText={formatCurrency(bill.amountPaid || bill.grandTotal)}
+                      methodText={payMethod}
+                      dateText={formatAppDate(formatTimestamp(bill.createdAt), language, false)}
+                      language={language}
+                      size="md"
+                    />
                   </div>
                 )}
               </div>

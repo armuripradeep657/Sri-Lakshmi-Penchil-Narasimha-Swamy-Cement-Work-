@@ -33,6 +33,7 @@ import {
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
 import { TempleBrickIntroAnimation } from '../components/TempleBrickIntroAnimation';
 import { InvoiceWatermarkOverlay } from '../components/InvoiceWatermarkOverlay';
+import { AmountPaidStamp } from '../components/AmountPaidStamp';
 import { A4GeometricPrintSheet, ThermalReceiptPreview } from '../components/InvoiceViews';
 import { resolveBusinessLogoUrl } from '../lib/seedData';
 import { Bill, BillItem, Business, Language, PublicInvoice, UpiSetting } from '../types/billing';
@@ -900,22 +901,22 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
                       )}
                     </div>
                   ) : (
-                    <div className="flex items-center gap-3 p-4 rounded-xl border border-[#C5E8D1] bg-[#E7F6EC]">
-                      <CheckCircle2 className="w-9 h-9 text-[#15803D] shrink-0" />
-                      <div>
-                        <div className="text-base font-bold text-emerald-800">
-                          {tr(language, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}
-                        </div>
-                        <div className="text-xs font-mono text-[#15803D]">
-                          {tr(language, 'Paid', 'చెల్లించినది')} {formatCurrency(invoice.amountPaid || invoice.grandTotal)} ·{' '}
-                          {invoice.paymentMethod
+                    <div className="flex items-center justify-center sm:justify-start py-1">
+                      <AmountPaidStamp
+                        amountText={formatCurrency(invoice.amountPaid || invoice.grandTotal)}
+                        methodText={
+                          invoice.paymentMethod
                             ? translatePaymentMethod(invoice.paymentMethod, language)
-                            : tr(language, 'Settled', 'పూర్తయింది')}
-                        </div>
-                        <div className="text-[11px] text-[#15803D] mt-0.5">
-                          {tr(language, 'No pending balance due on this bill', 'ఈ బిల్‌పై ఎలాంటి బాకీ లేదు')}
-                        </div>
-                      </div>
+                            : tr(language, 'Settled', 'పూర్తయింది')
+                        }
+                        dateText={
+                          invoice.issuedAtIso
+                            ? formatAppDate(new Date(invoice.issuedAtIso), language, false)
+                            : undefined
+                        }
+                        language={language}
+                        size="md"
+                      />
                     </div>
                   )}
                 </div>

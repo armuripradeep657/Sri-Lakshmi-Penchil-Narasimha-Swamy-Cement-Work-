@@ -204,9 +204,7 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
       const parsedBase = Number(cardBasePrice);
       const nextSellingPrice =
         parsedNext.length > 0
-          ? Number.isFinite(parsedBase) && parsedBase > 0
-            ? parsedBase
-            : parsedNext[0].price
+          ? parsedNext[0].price
           : Number.isFinite(parsedBase) && parsedBase >= 0
           ? parsedBase
           : product.sellingPrice;
@@ -832,6 +830,21 @@ const ProductEditorModal: React.FC<{
     imageUrl: initialImageUrl,
     description: initial.description || '',
   });
+  const [purchasePriceInput, setPurchasePriceInput] = useState<string>(
+    initial.purchasePrice !== undefined && initial.purchasePrice !== null ? String(initial.purchasePrice) : ''
+  );
+  const [sellingPriceInput, setSellingPriceInput] = useState<string>(
+    initial.sellingPrice !== undefined && initial.sellingPrice !== null ? String(initial.sellingPrice) : ''
+  );
+  const [stockInput, setStockInput] = useState<string>(
+    initial.stock !== undefined && initial.stock !== null ? String(initial.stock) : '0'
+  );
+  const [lowStockInput, setLowStockInput] = useState<string>(
+    initial.lowStockThreshold !== undefined && initial.lowStockThreshold !== null
+      ? String(initial.lowStockThreshold)
+      : '10'
+  );
+  const sellingPriceEditedManuallyRef = useRef<boolean>(false);
   const [sizeRows, setSizeRows] = useState<SizeRow[]>(() => variantsToSizeRows(initial.variantsSummary));
   const [imageSize, setImageSize] = useState<'1K' | '2K' | '4K'>('1K');
   const [translating, setTranslating] = useState(false);
@@ -1168,10 +1181,22 @@ const ProductEditorModal: React.FC<{
     try {
       const serializedVariants = serializeSizeRows(sizeRows);
       const parsedVariants = parseVariants(serializedVariants);
+      const parsedPurchase = Number(purchasePriceInput);
+      const parsedSelling = Number(sellingPriceInput);
+      const parsedStock = Number(stockInput);
+      const parsedLowStock = Number(lowStockInput);
+
+      const safePurchase = Number.isFinite(parsedPurchase) && parsedPurchase >= 0 ? parsedPurchase : 0;
+      const safeStock = Number.isFinite(parsedStock) ? parsedStock : 0;
+      const safeLowStock = Number.isFinite(parsedLowStock) && parsedLowStock >= 0 ? parsedLowStock : 10;
+
+      const variantsChanged = serializedVariants !== (initial.variantsSummary || '').trim();
       const effectiveSellingPrice =
-        Number(form.sellingPrice) > 0
-          ? Number(form.sellingPrice)
-          : parsedVariants[0]?.price ?? 0;
+        parsedVariants.length > 0 && variantsChanged && !sellingPriceEditedManuallyRef.current
+          ? parsedVariants[0].price
+          : Number.isFinite(parsedSelling) && parsedSelling > 0
+          ? parsedSelling
+          : parsedVariants[0]?.price ?? (Number.isFinite(parsedSelling) && parsedSelling >= 0 ? parsedSelling : 0);
 
       const finalImageUrl = capturedPreview || form.imageUrl;
       const resolvedNameTe = form.nameTe.trim() || translateProductNameToTelugu(form.name.trim());
@@ -1182,7 +1207,10 @@ const ProductEditorModal: React.FC<{
         nameTe: resolvedNameTe,
         imageUrl: finalImageUrl,
         variantsSummary: serializedVariants,
+        purchasePrice: safePurchase,
         sellingPrice: effectiveSellingPrice,
+        stock: safeStock,
+        lowStockThreshold: safeLowStock,
       });
     } catch (err) {
       setSaveError(
@@ -1760,9 +1788,19 @@ const ProductEditorModal: React.FC<{
                 </label>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
-                  value={form.purchasePrice}
-                  onChange={(e) => setForm({ ...form, purchasePrice: Number(e.target.value) })}
+                  step="any"
+                  value={purchasePriceInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPurchasePriceInput(val);
+                    const n = Number(val);
+                    if (Number.isFinite(n) && n >= 0) {
+                      setForm((prev) => ({ ...prev, purchasePrice: n }));
+                    }
+                  }}
+                  placeholder="0"
                   className="w-full px-3 py-2 font-mono rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950"
                 />
               </div>
@@ -1771,11 +1809,22 @@ const ProductEditorModal: React.FC<{
                   {tr(language, 'Default Selling Price (₹) *', 'అమ్మకం ధర (₹) *')}
                 </label>
                 <input
-                  required
+                  required={sizeRows.length === 0}
                   type="number"
+                  inputMode="decimal"
                   min={0}
-                  value={form.sellingPrice}
-                  onChange={(e) => setForm({ ...form, sellingPrice: Number(e.target.value) })}
+                  step="any"
+                  value={sellingPriceInput}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    sellingPriceEditedManuallyRef.current = true;
+                    setSellingPriceInput(val);
+                    const n = Number(val);
+                    if (Number.isFinite(n) && n >= 0) {
+                      setForm((prev) => ({ ...prev, sellingPrice: n }));
+                    }
+                  }}
+                  placeholder="0"
                   className="w-full px-3 py-2 font-mono rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950"
                 />
               </div>
@@ -1787,15 +1836,35 @@ const ProductEditorModal: React.FC<{
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="number"
-                    value={form.stock}
-                    onChange={(e) => setForm({ ...form, stock: Number(e.target.value) })}
+                    inputMode="numeric"
+                    step="any"
+                    value={stockInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setStockInput(val);
+                      const n = Number(val);
+                      if (Number.isFinite(n)) {
+                        setForm((prev) => ({ ...prev, stock: n }));
+                      }
+                    }}
+                    placeholder="0"
                     className="px-3 py-2 font-mono rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950"
                   />
                   <input
                     type="number"
+                    inputMode="numeric"
                     min={0}
-                    value={form.lowStockThreshold}
-                    onChange={(e) => setForm({ ...form, lowStockThreshold: Number(e.target.value) })}
+                    step="any"
+                    value={lowStockInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLowStockInput(val);
+                      const n = Number(val);
+                      if (Number.isFinite(n) && n >= 0) {
+                        setForm((prev) => ({ ...prev, lowStockThreshold: n }));
+                      }
+                    }}
+                    placeholder="10"
                     className="px-3 py-2 font-mono rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-[#FAF8F5] dark:bg-slate-950"
                   />
                 </div>
@@ -1857,7 +1926,7 @@ const ProductEditorModal: React.FC<{
                       <span>{tr(language, 'Price (₹)', 'ధర (₹)')}</span>
                       <span />
                     </div>
-                    {sizeRows.map((row) => (
+                    {sizeRows.map((row, rowIdx) => (
                       <div key={row.key} className="grid grid-cols-[1fr_115px_36px] gap-2 items-center">
                         <input
                           type="text"
@@ -1872,14 +1941,23 @@ const ProductEditorModal: React.FC<{
                         />
                         <input
                           type="number"
+                          inputMode="decimal"
                           min={0}
-                          step="0.01"
+                          step="any"
                           value={row.price}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            const nextPrice = e.target.value;
                             setSizeRows((prev) =>
-                              prev.map((r) => (r.key === row.key ? { ...r, price: e.target.value } : r))
-                            )
-                          }
+                              prev.map((r) => (r.key === row.key ? { ...r, price: nextPrice } : r))
+                            );
+                            if (rowIdx === 0 && !sellingPriceEditedManuallyRef.current) {
+                              setSellingPriceInput(nextPrice);
+                              const n = Number(nextPrice);
+                              if (Number.isFinite(n) && n >= 0) {
+                                setForm((prev) => ({ ...prev, sellingPrice: n }));
+                              }
+                            }
+                          }}
                           placeholder="0"
                           className="px-3 py-2 text-xs font-mono rounded-lg border border-[#E5DDD3] dark:border-slate-700 bg-white dark:bg-slate-900"
                         />

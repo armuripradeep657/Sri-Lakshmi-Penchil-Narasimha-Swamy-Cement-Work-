@@ -386,3 +386,131 @@ export function loadTransparentCompanyLogoDataUrl(
   return task;
 }
 
+export const INVOICE_CENTER_LOGO_URL =
+  '/assets/aistudio/Screenshot_2026-12-15-08-57-46-13_92460851df6f172a4592fca41cc2d2e6_b555321a.jpg';
+
+const invoiceCenterLogoCache = new Map<string, Promise<string | null>>();
+
+/**
+ * Loads the golden line-art Narasimha temple arch logo for the center background
+ * of A4 invoices (PDF, Print, WhatsApp PNG, and previews).
+ * Trims the screenshot left edge strip, converts the warm cream backdrop into clean
+ * alpha transparency, and auto-centers the artwork bounding box so it sits perfectly
+ * centered with zero rectangular box.
+ */
+export function loadInvoiceCenterLogoDataUrl(alpha = 0.55): Promise<string | null> {
+  const clampedAlpha = Math.max(0.08, Math.min(1, alpha));
+  const key = `center|${clampedAlpha.toFixed(3)}`;
+  const existing = invoiceCenterLogoCache.get(key);
+  if (existing) return existing;
+
+  const task = (async (): Promise<string | null> => {
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Invoice center logo failed to load'));
+        img.src = INVOICE_CENTER_LOGO_URL;
+      });
+
+      const natW = Math.max(1, img.naturalWidth);
+      const natH = Math.max(1, img.naturalHeight);
+      // Trim the leftmost 5.5% to strip the thin orange screenshot border artifact
+      const cropX = Math.round(natW * 0.055);
+      const cropW = natW - cropX;
+      const cropH = natH;
+
+      const workCanvas = document.createElement('canvas');
+      workCanvas.width = cropW;
+      workCanvas.height = cropH;
+      const wCtx = workCanvas.getContext('2d');
+      if (!wCtx) return null;
+      wCtx.drawImage(img, cropX, 0, cropW, cropH, 0, 0, cropW, cropH);
+
+      let minX = cropW;
+      let minY = cropH;
+      let maxX = 0;
+      let maxY = 0;
+
+      try {
+        const imgData = wCtx.getImageData(0, 0, cropW, cropH);
+        const d = imgData.data;
+
+        // Sample clean cream background color from top-right margin
+        const sampleX = Math.max(0, cropW - 12);
+        const sampleIdx = (10 * cropW + sampleX) * 4;
+        const bgR = d[sampleIdx] || 252;
+        const bgG = d[sampleIdx + 1] || 247;
+        const bgB = d[sampleIdx + 2] || 236;
+
+        for (let y = 0; y < cropH; y++) {
+          for (let x = 0; x < cropW; x++) {
+            const p = (y * cropW + x) * 4;
+            const r = d[p];
+            const g = d[p + 1];
+            const b = d[p + 2];
+
+            // Color distance from warm cream paper background
+            const dr = Math.max(0, bgR - r);
+            const dg = Math.max(0, bgG - g);
+            const db = Math.max(0, bgB - b);
+            const strength = Math.max(dr, dg, db);
+
+            if (strength <= 10) {
+              d[p + 3] = 0;
+            } else {
+              // Smooth anti-aliased alpha extraction for crisp line art on any paper tint
+              const norm = Math.min(1, (strength - 10) / 48);
+              const outAlpha = Math.round(norm * 255 * clampedAlpha);
+              d[p + 3] = outAlpha;
+
+              // Gently enrich line pigment so delicate gold strokes stay crisp when semi-transparent
+              d[p] = Math.max(0, Math.round(r - dr * 0.22));
+              d[p + 1] = Math.max(0, Math.round(g - dg * 0.28));
+              d[p + 2] = Math.max(0, Math.round(b - db * 0.34));
+
+              if (norm > 0.25) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
+            }
+          }
+        }
+
+        wCtx.putImageData(imgData, 0, 0);
+      } catch {
+        return INVOICE_CENTER_LOGO_URL;
+      }
+
+      if (maxX <= minX || maxY <= minY) {
+        return workCanvas.toDataURL('image/png');
+      }
+
+      // Add a small symmetrical padding around the trimmed artwork bounding box
+      const pad = 12;
+      const trimX = Math.max(0, minX - pad);
+      const trimY = Math.max(0, minY - pad);
+      const trimW = Math.min(cropW - trimX, maxX - minX + 1 + pad * 2);
+      const trimH = Math.min(cropH - trimY, maxY - minY + 1 + pad * 2);
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = trimW;
+      outCanvas.height = trimH;
+      const outCtx = outCanvas.getContext('2d');
+      if (!outCtx) return workCanvas.toDataURL('image/png');
+      outCtx.drawImage(workCanvas, trimX, trimY, trimW, trimH, 0, 0, trimW, trimH);
+
+      return outCanvas.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  })();
+
+  invoiceCenterLogoCache.set(key, task);
+  return task;
+}
+
+

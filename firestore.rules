@@ -888,6 +888,25 @@ service cloud.firestore {
         data.updatedAt == request.time;
     }
 
+    function isValidProductEditUpdate(data) {
+      return (!('productCode' in data) || (data.productCode is string && data.productCode.size() >= 1 && data.productCode.size() <= 40)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        (!('nameTe' in data) || data.nameTe == null || (data.nameTe is string && data.nameTe.size() <= 160)) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 120 &&
+        (!('barcode' in data) || data.barcode == null || (data.barcode is string && data.barcode.size() <= 80)) &&
+        data.purchasePrice is number && data.purchasePrice >= 0 &&
+        data.sellingPrice is number && data.sellingPrice >= 0 &&
+        data.stock is number && data.stock >= -100000 &&
+        (!('lowStockThreshold' in data) || data.lowStockThreshold == null || (data.lowStockThreshold is number && data.lowStockThreshold >= 0)) &&
+        (!('taxRate' in data) || data.taxRate == null || (data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100)) &&
+        (!('unit' in data) || data.unit == null || (data.unit is string && data.unit.size() <= 40)) &&
+        (!('variantsSummary' in data) || data.variantsSummary == null || (data.variantsSummary is string && data.variantsSummary.size() <= 1000)) &&
+        (!('variantStocksSummary' in data) || data.variantStocksSummary == null || (data.variantStocksSummary is string && data.variantStocksSummary.size() <= 1500)) &&
+        (!('imageUrl' in data) || data.imageUrl == null || (data.imageUrl is string && data.imageUrl.size() <= 350000)) &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 600)) &&
+        data.updatedAt == request.time;
+    }
+
     // --- Collection Rules ---
 
     // Connection test doc
@@ -1103,6 +1122,15 @@ service cloud.firestore {
           isProductManager(existing().businessId) &&
           isValidProductStockUpdate(incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'variantsSummary', 'variantStocksSummary', 'updatedAt'])
+        ) ||
+        (
+          isProductManager(existing().businessId) &&
+          isValidProductEditUpdate(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'productCode', 'name', 'nameTe', 'category', 'barcode', 'purchasePrice', 'sellingPrice',
+            'stock', 'lowStockThreshold', 'taxRate', 'unit', 'variantsSummary', 'variantStocksSummary',
+            'imageUrl', 'description', 'updatedAt'
+          ])
         ) ||
         (
           isBusinessAdmin(existing().businessId) &&

@@ -4014,51 +4014,157 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     ): Promise<string> => {
       if (!actorUser || !userAccount) throw new Error(pickMsg('Authentication required.', 'లాగిన్ అవసరం.'));
+      if (!isAdmin && !userAccount.canManageProducts) {
+        throw new Error(
+          pickMsg(
+            'You do not have permission to edit products. Ask the Owner to enable Product Management.',
+            'ఉత్పత్తులను సవరించే అనుమతి మీకు లేదు. దయచేసి యజమానిని సంప్రదించండి.'
+          )
+        );
+      }
+      if (navigator.onLine && !auth.currentUser) {
+        throw new Error(
+          pickMsg(
+            'Please sign in again with your password or Google to save product changes online.',
+            'ఉత్పత్తి మార్పులను ఆన్‌లైన్‌లో సేవ్ చేయడానికి దయచేసి మీ పాస్‌వర్డ్ లేదా గూగుల్‌తో మళ్లీ సైన్ ఇన్ చేయండి.'
+          )
+        );
+      }
+
       setSyncState('synchronizing');
       const effectiveUid = auth.currentUser?.uid || actorUser.uid;
-      const isEdit = Boolean(product.id);
-      const id = product.id || generateSafeId('prod');
+      const isSafeDocId = (val?: string | null): val is string =>
+        typeof val === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(val.trim());
+      const isEdit = Boolean(product.id && isSafeDocId(product.id));
+      const id = isEdit ? product.id!.trim() : generateSafeId('prod');
+
+      const safeNum = (val: unknown, fallback = 0): number => {
+        const n = Number(val);
+        return Number.isFinite(n) ? n : fallback;
+      };
+
+      const cleanName = (product.name || '').trim().slice(0, 160);
+      const cleanCategory = (product.category || '').trim().slice(0, 120) || 'General';
+      if (!cleanName) {
+        throw new Error(pickMsg('Product name is required.', 'ఉత్పత్తి పేరు అవసరం.'));
+      }
+
+      const cleanProductCode =
+        (product.productCode || '').trim().slice(0, 40) ||
+        `SLP-${String(products.length + 1).padStart(3, '0')}`;
+      const cleanNameTe = (product.nameTe || '').trim().slice(0, 160);
+      const cleanBarcode = ((product.barcode || '').trim() || generateUniqueMixedBarcode()).slice(0, 80);
+      const cleanPurchasePrice = Math.max(0, safeNum(product.purchasePrice, 0));
+      const cleanSellingPrice = Math.max(0, safeNum(product.sellingPrice, 0));
+      const cleanStock = Math.max(-100000, safeNum(product.stock, 0));
+      const cleanLowStock = Math.max(0, safeNum(product.lowStockThreshold, 10));
+      const cleanTaxRate = Math.min(100, Math.max(0, safeNum(product.taxRate, 0)));
+      const cleanUnit = (product.unit || 'Piece').trim().slice(0, 40) || 'Piece';
+      const cleanVariantsSummary = (product.variantsSummary || '').trim().slice(0, 1000);
+      const cleanImageUrl = (product.imageUrl || '').trim().slice(0, 350000);
+      const cleanDescription = (product.description || '').trim().slice(0, 600);
+
       const mutableFields: Record<string, unknown> = {
-        productCode: (product.productCode || `SLP-${String(products.length + 1).padStart(3, '0')}`).trim().slice(0, 40),
-        name: product.name.trim().slice(0, 160),
-        nameTe: (product.nameTe || '').trim().slice(0, 160),
-        category: product.category.trim().slice(0, 120),
-        barcode: ((product.barcode || '').trim() || generateUniqueMixedBarcode()).slice(0, 80),
-        purchasePrice: Math.max(0, Number(product.purchasePrice || 0)),
-        sellingPrice: Math.max(0, Number(product.sellingPrice || 0)),
-        stock: Number(product.stock || 0),
-        lowStockThreshold: Math.max(0, Number(product.lowStockThreshold ?? 10)),
-        taxRate: Math.min(100, Math.max(0, Number(product.taxRate || 0))),
-        unit: (product.unit || 'Piece').trim().slice(0, 40),
-        variantsSummary: (product.variantsSummary || '').trim().slice(0, 1000),
+        productCode: cleanProductCode,
+        name: cleanName,
+        nameTe: cleanNameTe,
+        category: cleanCategory,
+        barcode: cleanBarcode,
+        purchasePrice: cleanPurchasePrice,
+        sellingPrice: cleanSellingPrice,
+        stock: cleanStock,
+        lowStockThreshold: cleanLowStock,
+        taxRate: cleanTaxRate,
+        unit: cleanUnit,
+        variantsSummary: cleanVariantsSummary,
         ...(product.variantStocksSummary !== undefined
           ? { variantStocksSummary: (product.variantStocksSummary || '').trim().slice(0, 1500) }
           : !isEdit
             ? { variantStocksSummary: '' }
             : {}),
-        imageUrl: (product.imageUrl || '').trim().slice(0, 350000),
-        description: (product.description || '').trim().slice(0, 600),
+        imageUrl: cleanImageUrl,
+        description: cleanDescription,
         updatedAt: serverTimestamp(),
       };
 
-      if (isEdit) {
-        await commitWithOfflineSupport(updateDoc(doc(db, 'products', id), mutableFields));
-      } else {
-        await commitWithOfflineSupport(
-          setDoc(doc(db, 'products', id), {
-            id,
-            businessId,
-            ownerUid: accessContext.ownerUid,
-            authorizedUids: accessContext.authorizedUids,
-            authorizedEmails: accessContext.authorizedEmails,
-            ...mutableFields,
-            createdAt: serverTimestamp(),
-          })
-        );
+      const fullNewDoc = {
+        id,
+        businessId,
+        ownerUid: accessContext.ownerUid,
+        authorizedUids: accessContext.authorizedUids,
+        authorizedEmails: accessContext.authorizedEmails,
+        ...mutableFields,
+        variantStocksSummary:
+          product.variantStocksSummary !== undefined
+            ? (product.variantStocksSummary || '').trim().slice(0, 1500)
+            : '',
+        createdAt: serverTimestamp(),
+      };
+
+      // Optimistic UI update so price & catalog changes appear instantaneously
+      const prevProductsSnap = rawProducts;
+      const nowIso = new Date().toISOString();
+      setRawProducts((prev) => {
+        const existsLocally = prev.some((p) => p.id === id);
+        const optimisticItem: Product = {
+          ...(existsLocally ? prev.find((p) => p.id === id)! : ({} as Product)),
+          id,
+          businessId,
+          ownerUid: accessContext.ownerUid,
+          authorizedUids: accessContext.authorizedUids,
+          productCode: cleanProductCode,
+          name: cleanName,
+          nameTe: cleanNameTe,
+          category: cleanCategory,
+          barcode: cleanBarcode,
+          purchasePrice: cleanPurchasePrice,
+          sellingPrice: cleanSellingPrice,
+          stock: cleanStock,
+          lowStockThreshold: cleanLowStock,
+          taxRate: cleanTaxRate,
+          unit: cleanUnit,
+          variantsSummary: cleanVariantsSummary,
+          ...(product.variantStocksSummary !== undefined
+            ? { variantStocksSummary: (product.variantStocksSummary || '').trim().slice(0, 1500) }
+            : {}),
+          imageUrl: cleanImageUrl,
+          description: cleanDescription,
+          createdAt: existsLocally ? prev.find((p) => p.id === id)!.createdAt : nowIso,
+          updatedAt: nowIso,
+        };
+        const next = existsLocally
+          ? prev.map((p) => (p.id === id ? optimisticItem : p))
+          : [optimisticItem, ...prev];
+        writeFastCollectionCache(businessId, 'products', next);
+        return next;
+      });
+
+      try {
+        if (isEdit) {
+          try {
+            await commitWithOfflineSupport(updateDoc(doc(db, 'products', id), mutableFields));
+          } catch (editErr) {
+            const code = (editErr as { code?: string })?.code || '';
+            const msg = editErr instanceof Error ? editErr.message.toLowerCase() : '';
+            if (code === 'not-found' || msg.includes('no document to update')) {
+              await commitWithOfflineSupport(setDoc(doc(db, 'products', id), fullNewDoc));
+            } else {
+              throw editErr;
+            }
+          }
+        } else {
+          await commitWithOfflineSupport(setDoc(doc(db, 'products', id), fullNewDoc));
+        }
+      } catch (err) {
+        setRawProducts(prevProductsSnap);
+        writeFastCollectionCache(businessId, 'products', prevProductsSnap);
+        setSyncState(navigator.onLine ? 'saved' : 'offline');
+        throw err;
       }
 
+      // Secondary audit log is non-blocking so it can never fail a saved product
       const audId = generateSafeId('aud');
-      await commitWithOfflineSupport(
+      commitWithOfflineSupport(
         setDoc(doc(db, 'auditLogs', audId), {
           id: audId,
           businessId,
@@ -4068,19 +4174,19 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           action: isEdit ? 'UPDATE_PRODUCT' : 'CREATE_PRODUCT',
           entityType: 'product',
           entityId: id,
-          summary: `${isEdit ? 'Updated' : 'Created'} product "${product.name}" @ ₹${product.sellingPrice}`.slice(0, 400),
+          summary: `${isEdit ? 'Updated' : 'Created'} product "${cleanName}" @ ₹${cleanSellingPrice}`.slice(0, 400),
           actorUid: effectiveUid,
           actorEmail: (actorUser.email || '').slice(0, 160),
           actorName: (userAccount.displayName || actorUser.email || 'Staff').slice(0, 120),
           createdAt: serverTimestamp(),
         })
-      );
+      ).catch(() => {});
 
       setSyncState(navigator.onLine ? 'saved' : 'offline');
       if (navigator.onLine) setLastSyncedAt(new Date());
       return id;
     },
-    [actorUser, userAccount, businessId, accessContext, products.length, pickMsg]
+    [actorUser, userAccount, isAdmin, businessId, accessContext, products.length, rawProducts, pickMsg]
   );
 
   const softDeleteBillAtomic = useCallback(

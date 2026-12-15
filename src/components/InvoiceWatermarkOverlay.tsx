@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Language } from '../types/billing';
 import {
   buildCompositeWatermarkDataUrl,
+  INVOICE_CENTER_LOGO_URL,
+  loadInvoiceCenterLogoDataUrl,
   resolveOwnerDisplay,
   resolveOwnerPhoneDisplay,
   VIDEO_EMBLEM_IMAGE_URL,
@@ -17,8 +19,8 @@ interface InvoiceWatermarkOverlayProps {
 
 /**
  * Centered middle background watermark for A4 Invoices & Thermal Slips (screen & browser print).
- * Displays the best still emblem from the Narasimha stone-arch intro video with small owner name
- * and phone number neatly positioned underneath, with zero rectangular background box.
+ * A4 invoices show the golden line-art Narasimha temple arch logo cleanly centered in the middle;
+ * Thermal Slips retain the stone-arch emblem with proprietor name & phone underneath.
  */
 export const InvoiceWatermarkOverlay: React.FC<InvoiceWatermarkOverlayProps> = ({
   proprietor,
@@ -30,34 +32,50 @@ export const InvoiceWatermarkOverlay: React.FC<InvoiceWatermarkOverlayProps> = (
 
   useEffect(() => {
     let active = true;
-    buildCompositeWatermarkDataUrl({
-      proprietor,
-      phone,
-      language,
-      alpha: 1,
-      monochrome: false,
-    }).then((url) => {
-      if (active && url) setCompositeSrc(url);
-    });
+    if (variant === 'a4') {
+      loadInvoiceCenterLogoDataUrl(0.62).then((url) => {
+        if (active && url) setCompositeSrc(url);
+      });
+    } else {
+      buildCompositeWatermarkDataUrl({
+        proprietor,
+        phone,
+        language,
+        alpha: 1,
+        monochrome: false,
+      }).then((url) => {
+        if (active && url) setCompositeSrc(url);
+      });
+    }
     return () => {
       active = false;
     };
-  }, [proprietor, phone, language]);
+  }, [proprietor, phone, language, variant]);
 
   const ownerName = resolveOwnerDisplay(proprietor, language);
   const ownerPhone = resolveOwnerPhoneDisplay(phone);
 
-  const sizeClass =
-    variant === 'thermal-58'
-      ? 'w-44'
-      : variant === 'thermal-80'
-      ? 'w-56'
-      : 'w-72 sm:w-[340px]';
+  if (variant === 'a4') {
+    return (
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden select-none"
+      >
+        <img
+          src={compositeSrc || INVOICE_CENTER_LOGO_URL}
+          alt=""
+          className={`w-[300px] sm:w-[380px] h-auto max-w-[82%] max-h-[78%] object-contain mix-blend-multiply ${
+            compositeSrc ? 'opacity-95' : 'opacity-[0.28]'
+          }`}
+          loading="eager"
+          decoding="async"
+        />
+      </div>
+    );
+  }
 
-  const opacityClass =
-    variant === 'a4'
-      ? 'opacity-[0.15] print:opacity-[0.16]'
-      : 'opacity-[0.17] print:opacity-[0.19]';
+  const sizeClass = variant === 'thermal-58' ? 'w-44' : 'w-56';
+  const opacityClass = 'opacity-[0.17] print:opacity-[0.19]';
 
   return (
     <div
@@ -100,3 +118,4 @@ export const InvoiceWatermarkOverlay: React.FC<InvoiceWatermarkOverlayProps> = (
     </div>
   );
 };
+
