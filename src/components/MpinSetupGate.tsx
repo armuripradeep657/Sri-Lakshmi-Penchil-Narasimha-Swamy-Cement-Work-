@@ -14,7 +14,8 @@ import { useAuth } from '../context/AuthContext';
 import { maskEmail } from '../lib/e2eCrypto';
 import { resolveBusinessLogoUrl } from '../lib/seedData';
 import { tr, translateBusinessName, translatePersonName } from '../lib/i18n';
-import { AnimatedLogoBackdrop, AnimatedLogoEmblem } from './AnimatedLogoBackdrop';
+import { AnimatedLogoEmblem } from './AnimatedLogoBackdrop';
+import { TempleBrickIntroAnimation } from './TempleBrickIntroAnimation';
 
 interface MpinSetupGateProps {
   onComplete: () => void;
@@ -132,33 +133,33 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
   }, [step, firstPin, confirmPin, saving]);
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-center bg-gradient-to-b from-[#FFFDF7] via-[#FAF3E3] to-[#F2E5CB] lg:bg-gradient-to-br lg:from-[#160D06] lg:via-[#26170A] lg:to-[#120A04] text-[#3F2811]">
-      {/* Full-Attention Animated First-Logo Background */}
-      <AnimatedLogoBackdrop
-        src={resolveBusinessLogoUrl(undefined, language)}
-        intensity="login"
+    <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-center bg-[#EFE8D8] dark:bg-[#19120A] text-[#3F2811] dark:text-[#FFF4DC]">
+      {/* Living Temple Stone-Brick & Lord Narasimha Swamy Background Animation */}
+      <TempleBrickIntroAnimation
+        mode="background"
+        language={language}
         className="absolute inset-0"
       />
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.34, ease: [0.16, 1, 0.3, 1] }}
-        className="relative z-10 w-full h-full lg:h-auto lg:max-h-[94dvh] max-w-[430px] lg:rounded-[34px] bg-gradient-to-b from-[#FFFDF8]/95 via-[#FBF4E5]/95 to-[#F3E6CC]/95 lg:border lg:border-[#E2C999]/70 lg:shadow-[0_28px_80px_rgba(0,0,0,0.55)] flex flex-col justify-between px-5 pt-safe pb-safe py-3 sm:py-5 overflow-hidden"
+        className="relative z-10 w-full h-full lg:h-auto lg:max-h-[94dvh] max-w-[430px] lg:rounded-[34px] bg-[#FFFDF8]/72 dark:bg-[#1E150C]/76 backdrop-blur-md lg:border lg:border-[#DFC9A1]/80 dark:lg:border-[#4B361E]/80 lg:shadow-[0_24px_64px_rgba(72,46,16,0.22)] flex flex-col justify-between px-5 pt-safe pb-safe py-3 sm:py-5 overflow-hidden"
       >
         {/* Top Compact Utility Row */}
         <div className="flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={toggleLanguage}
-            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-full border border-[#DEC9A2] bg-white/80 text-[#4A2E12] text-[11px] font-bold hover:bg-white transition whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-full border border-[#DEC9A2] dark:border-[#4B361E] bg-white/80 dark:bg-[#271C0F]/85 text-[#4A2E12] dark:text-[#FFF1D4] text-[11px] font-bold hover:bg-white dark:hover:bg-[#332413] transition whitespace-nowrap"
           >
-            <Globe className="w-3.5 h-3.5 text-[#A47528]" />
+            <Globe className="w-3.5 h-3.5 text-[#A47528] dark:text-[#E5B85C]" />
             <span>{language === 'te' ? 'ఇంగ్లీష్' : 'Telugu'}</span>
           </button>
           <button
             type="button"
             onClick={fullSignOut}
-            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-full border border-[#DEC9A2] bg-white/80 text-[#6B5337] hover:text-[#B91C1C] text-[11px] font-semibold transition whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 rounded-full border border-[#DEC9A2] dark:border-[#4B361E] bg-white/80 dark:bg-[#271C0F]/85 text-[#6B5337] dark:text-[#DFC9A4] hover:text-[#B91C1C] dark:hover:text-[#FCA5A5] text-[11px] font-semibold transition whitespace-nowrap"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>{tr(language, 'Sign Out', 'సైన్ అవుట్')}</span>
@@ -185,10 +186,10 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                 >
                   <CheckCircle2 className="w-10 h-10" />
                 </motion.div>
-                <h2 className="font-regal text-xl font-bold text-[#4A2E12]">
+                <h2 className="font-regal text-xl font-bold text-[#4A2E12] dark:text-[#FFF4DC]">
                   {tr(language, 'MPIN Activated', 'ఎంపిన్ సిద్ధమైంది')}
                 </h2>
-                <p className="text-xs text-[#6B5337] max-w-xs leading-relaxed">
+                <p className="text-xs text-[#6B5337] dark:text-[#D5BC96] max-w-xs leading-relaxed">
                   {tr(
                     language,
                     'Next time you open the app, just enter your 4-digit MPIN for instant login.',
@@ -212,19 +213,19 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                     sizeClass="w-24 h-24"
                   />
 
-                  <div className="mt-1.5 text-[11px] font-semibold text-[#8E611E] truncate max-w-full">
+                  <div className="mt-1.5 text-[11px] font-semibold text-[#8E611E] dark:text-[#E5B85C] truncate max-w-full">
                     {translatePersonName(userAccount?.displayName || firebaseUser?.displayName, language)} ·{' '}
-                    <span className="font-mono text-[#6B5337]">
+                    <span className="font-mono text-[#6B5337] dark:text-[#D5BC96]">
                       {maskEmail(userAccount?.email || firebaseUser?.email)}
                     </span>
                   </div>
 
-                  <h1 className="mt-1.5 font-regal text-lg sm:text-xl font-bold text-[#4A2E12] tracking-wide">
+                  <h1 className="mt-1.5 font-regal text-lg sm:text-xl font-bold text-[#4A2E12] dark:text-[#FFF4DC] tracking-wide">
                     {step === 'create'
                       ? tr(language, 'CREATE 4-DIGIT MPIN', '4-అంకెల ఎంపిన్ సెట్ చేయండి')
                       : tr(language, 'CONFIRM 4-DIGIT MPIN', '4-అంకెల ఎంపిన్ నిర్ధారించండి')}
                   </h1>
-                  <p className="text-[11px] text-[#6B5337] max-w-xs leading-snug">
+                  <p className="text-[11px] text-[#6B5337] dark:text-[#D5BC96] max-w-xs leading-snug">
                     {step === 'create'
                       ? tr(language, 'Unlock your shop billing instantly with 4 digits.', '4 అంకెలతో తక్షణమే బిల్లింగ్ తెరవండి.')
                       : tr(language, 'Re-enter the same 4 digits to confirm.', 'నిర్ధారించడానికి అదే 4 అంకెలను మళ్లీ నమోదు చేయండి.')}
@@ -258,10 +259,10 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                         transition={{ duration: 0.16 }}
                         className={`h-11 rounded-xl border-[1.5px] flex items-center justify-center font-mono text-xl font-bold transition-colors ${
                           filled
-                            ? 'border-[#A47528] bg-white text-[#2E1A08] shadow-sm'
+                            ? 'border-[#A47528] dark:border-[#F5C15C] bg-white/95 dark:bg-[#2A1E10] text-[#2E1A08] dark:text-[#FFF4DC] shadow-sm'
                             : isCurrent
-                            ? 'border-[#B88635] bg-white ring-2 ring-[#E5B85C]/45'
-                            : 'border-[#D8C094] bg-white/85 text-[#9A8468]'
+                            ? 'border-[#B88635] dark:border-[#E5B85C] bg-white/95 dark:bg-[#24190D] ring-2 ring-[#E5B85C]/45'
+                            : 'border-[#D8C094] dark:border-[#4B361E] bg-white/80 dark:bg-[#20160B]/85 text-[#9A8468] dark:text-[#8E795E]'
                         }`}
                       >
                         {filled ? '●' : ''}
@@ -271,7 +272,7 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                 </div>
 
                 {error && (
-                  <div className="rounded-xl bg-[#FCE8E6] border border-[#F5C6C0] px-3 py-1.5 text-[11px] text-[#B91C1C] flex items-center gap-1.5">
+                  <div className="rounded-xl bg-[#FCE8E6] dark:bg-[#3A1614] border border-[#F5C6C0] dark:border-[#7F1D1D] px-3 py-1.5 text-[11px] text-[#B91C1C] dark:text-[#FCA5A5] flex items-center gap-1.5">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     <span className="line-clamp-2">{error}</span>
                   </div>
@@ -286,7 +287,7 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                       whileTap={{ scale: 0.92 }}
                       disabled={saving}
                       onClick={() => handleDigit(d)}
-                      className="h-11 rounded-xl bg-white hover:bg-[#FAF1E0] active:bg-[#A47528] active:text-white border border-[#DEC9A2] text-lg font-bold font-mono text-[#3B240E] shadow-2xs transition-colors disabled:opacity-45"
+                      className="h-11 rounded-xl bg-white/85 dark:bg-[#261B0E]/85 backdrop-blur-sm hover:bg-[#FAF1E0] dark:hover:bg-[#332413] active:bg-[#A47528] active:text-white border border-[#DEC9A2] dark:border-[#4B361E] text-lg font-bold font-mono text-[#3B240E] dark:text-[#FFF4DC] shadow-2xs transition-colors disabled:opacity-45"
                     >
                       {d}
                     </motion.button>
@@ -296,7 +297,7 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                     whileTap={{ scale: 0.92 }}
                     disabled={saving}
                     onClick={handleClear}
-                    className="h-11 rounded-xl bg-[#F5EAD4] hover:bg-[#ECDCBE] border border-[#DEC9A2] text-xs font-bold text-[#6B5337] transition-colors"
+                    className="h-11 rounded-xl bg-[#F5EAD4]/85 dark:bg-[#20160B]/85 hover:bg-[#ECDCBE] dark:hover:bg-[#2D2011] border border-[#DEC9A2] dark:border-[#4B361E] text-xs font-bold text-[#6B5337] dark:text-[#E5C27A] transition-colors"
                   >
                     {tr(language, 'Clear', 'క్లియర్')}
                   </motion.button>
@@ -305,7 +306,7 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                     whileTap={{ scale: 0.92 }}
                     disabled={saving}
                     onClick={() => handleDigit('0')}
-                    className="h-11 rounded-xl bg-white hover:bg-[#FAF1E0] active:bg-[#A47528] active:text-white border border-[#DEC9A2] text-lg font-bold font-mono text-[#3B240E] shadow-2xs transition-colors disabled:opacity-45"
+                    className="h-11 rounded-xl bg-white/85 dark:bg-[#261B0E]/85 backdrop-blur-sm hover:bg-[#FAF1E0] dark:hover:bg-[#332413] active:bg-[#A47528] active:text-white border border-[#DEC9A2] dark:border-[#4B361E] text-lg font-bold font-mono text-[#3B240E] dark:text-[#FFF4DC] shadow-2xs transition-colors disabled:opacity-45"
                   >
                     0
                   </motion.button>
@@ -315,7 +316,7 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                     disabled={saving}
                     onClick={handleBackspace}
                     aria-label={tr(language, 'Backspace', 'తొలగించు')}
-                    className="h-11 rounded-xl bg-[#F5EAD4] hover:bg-[#ECDCBE] border border-[#DEC9A2] flex items-center justify-center text-[#3B240E] transition-colors"
+                    className="h-11 rounded-xl bg-[#F5EAD4]/85 dark:bg-[#20160B]/85 hover:bg-[#ECDCBE] dark:hover:bg-[#2D2011] border border-[#DEC9A2] dark:border-[#4B361E] flex items-center justify-center text-[#3B240E] dark:text-[#E5C27A] transition-colors"
                   >
                     <Delete className="w-4 h-4" />
                   </motion.button>
@@ -333,14 +334,14 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                         setConfirmPin('');
                         setError(null);
                       }}
-                      className="inline-flex items-center gap-1 font-semibold text-[#8E611E] hover:underline"
+                      className="inline-flex items-center gap-1 font-semibold text-[#8E611E] dark:text-[#E5C27A] hover:underline"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                       {tr(language, 'Change PIN', 'పిన్ మార్చు')}
                     </button>
                   ) : (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-[#7A5E3D]">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#A47528]" />
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[#7A5E3D] dark:text-[#D5BC96]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#A47528] dark:text-[#E5B85C]" />
                       {tr(language, 'Encrypted PIN', 'సురక్షిత పిన్')}
                     </span>
                   )}
@@ -349,7 +350,7 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
                     type="button"
                     disabled={saving}
                     onClick={onSkip}
-                    className="inline-flex items-center gap-1 font-semibold text-[#7A5E3D] hover:text-[#3B240E] transition-colors py-1 px-2"
+                    className="inline-flex items-center gap-1 font-semibold text-[#7A5E3D] dark:text-[#D5BC96] hover:text-[#3B240E] dark:hover:text-[#FFF4DC] transition-colors py-1 px-2"
                   >
                     <KeyRound className="w-3 h-3" />
                     <span>{tr(language, 'Skip for now', 'ఇప్పుడు దాటవేయి')}</span>
@@ -360,7 +361,7 @@ export const MpinSetupGate: React.FC<MpinSetupGateProps> = ({ onComplete, onSkip
           </AnimatePresence>
         </div>
 
-        <div className="text-center text-[10px] text-[#8B7355] shrink-0">
+        <div className="text-center text-[10px] text-[#8B7355] dark:text-[#B9A486] shrink-0">
           {tr(language, 'Change or disable MPIN anytime in Profile.', 'ప్రొఫైల్‌లో ఎప్పుడైనా ఎంపిన్ మార్చవచ్చు.')}
         </div>
       </motion.div>

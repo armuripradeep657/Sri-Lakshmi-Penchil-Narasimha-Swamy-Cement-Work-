@@ -654,6 +654,8 @@ export const PaperListCameraModal: React.FC<PaperListCameraModalProps> = ({
                       src={capturedImage}
                       alt={tr(language, 'Captured paper list', 'తీసిన కాగితం ఫోటో')}
                       className="w-20 h-14 rounded-xl object-cover border border-[#DFD7CC] dark:border-slate-600 shrink-0 bg-white"
+                      loading="lazy"
+                      decoding="async"
                     />
                     <div className="min-w-0">
                       <div className="text-xs sm:text-sm font-bold text-[#0A2240] dark:text-white flex items-center gap-1.5">

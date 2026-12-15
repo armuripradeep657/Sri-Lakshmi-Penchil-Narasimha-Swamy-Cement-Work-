@@ -52,6 +52,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
               alt={brandName}
               referrerPolicy="no-referrer"
               className="w-full h-full object-contain"
+              loading="lazy"
+              decoding="async"
             />
           </div>
           <div>
@@ -108,6 +110,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
                   alt={brandName}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-contain"
+                  loading="lazy"
+                  decoding="async"
                 />
               </div>
               <h2 className="text-sm font-bold text-[#3B260F] dark:text-[#FFF4DC] truncate">
@@ -156,6 +160,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
                 alt={brandName}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain"
+                loading="lazy"
+                decoding="async"
               />
             </div>
             <div className="min-w-0">

@@ -74,6 +74,8 @@ export const BrandVideoEmblem: React.FC<BrandVideoEmblemProps> = ({
         aria-hidden={decorative ? true : undefined}
         referrerPolicy="no-referrer"
         className={imageClassName || className}
+        loading="eager"
+        decoding="async"
       />
     );
   }
@@ -87,6 +89,8 @@ export const BrandVideoEmblem: React.FC<BrandVideoEmblemProps> = ({
         aria-hidden={decorative ? true : undefined}
         referrerPolicy="no-referrer"
         className={`absolute inset-0 ${imageClassName || 'w-full h-full object-contain bg-white p-2'}`}
+        loading="eager"
+        decoding="async"
       />
       <video
         ref={videoRef}

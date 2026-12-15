@@ -342,6 +342,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
               <div className="flex gap-3.5 justify-between">
                 <div className="relative w-20 h-20 rounded-xl bg-[#F6F1EA] dark:bg-slate-800 border border-[#E5DDD3] dark:border-slate-700 shrink-0 overflow-hidden flex items-center justify-center group">
                   <img
+                  loading="lazy"
+                  decoding="async"
                     src={resolveProductImage(product)}
                     alt={product.name}
                     referrerPolicy="no-referrer"
@@ -683,6 +685,8 @@ export const ProductsPage: React.FC<ProductsPageProps> = ({ onQuickAddToBill }) 
                   )}
                   alt={translateProductName(barcodePreviewProduct, language)}
                   className="h-16 w-auto object-contain"
+                  loading="lazy"
+                  decoding="async"
                 />
                 <span className="text-[11px] text-[#6D665E] mt-1">
                   {tr(language, 'Symbology: Code 128', 'రకం: కోడ్ 128')}
@@ -1322,6 +1326,8 @@ const ProductEditorModal: React.FC<{
                     src={previewSrc}
                     alt={form.name || 'Product preview'}
                     referrerPolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
                     onError={(e) => {
                       const fallback = getDefaultProductImage(form.name || 'Product', form.category);
                       if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
@@ -1486,6 +1492,8 @@ const ProductEditorModal: React.FC<{
                           src={capturedPreview}
                           alt={tr(language, 'Captured product photo', 'తీసిన ఉత్పత్తి ఫోటో')}
                           className="w-full h-full object-contain"
+                          loading="lazy"
+                          decoding="async"
                         />
                         <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-emerald-600/90 text-[10px] font-bold text-white">
                           {tr(language, 'Preview — Use or Retake', 'ప్రివ్యూ — ఉపయోగించండి లేదా మళ్లీ తీయండి')}
@@ -1726,6 +1734,8 @@ const ProductEditorModal: React.FC<{
                           src={generateCode128SvgDataUrl(previewCode)}
                           alt={tr(language, 'Code 128 Barcode Preview', 'కోడ్ 128 బార్‌కోడ్')}
                           className="h-11 w-auto object-contain"
+                          loading="lazy"
+                          decoding="async"
                         />
                         <button
                           type="button"

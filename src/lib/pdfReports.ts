@@ -7,8 +7,7 @@ import {
   translateCustomerName,
   translateProprietor,
 } from './i18n';
-import { resolveWatermarkLogoUrl } from './seedData';
-import { loadFadedWatermarkDataUrl } from './upiAndExport';
+import { buildCompositeWatermarkDataUrl } from './brandWatermark';
 import { Bill, Business, BusinessSettings, Customer, PaymentRecord } from '../types/billing';
 
 const NAVY: [number, number, number] = [11, 31, 68];
@@ -95,16 +94,18 @@ export function slugifyFilenamePart(raw: string): string {
 }
 
 async function drawWatermark(doc: jsPDF, business: Business): Promise<void> {
-  const wmLogoUrl = await loadFadedWatermarkDataUrl(
-    resolveWatermarkLogoUrl(business.logoUrl, 'en'),
-    false,
-    0.075
-  );
+  const wmLogoUrl = await buildCompositeWatermarkDataUrl({
+    proprietor: business.proprietor,
+    phone: business.phone,
+    language: 'en',
+    alpha: 0.085,
+  });
   if (!wmLogoUrl) return;
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
-  const size = Math.min(pageW, pageH) * 0.45;
-  doc.addImage(wmLogoUrl, 'PNG', (pageW - size) / 2, (pageH - size) / 2 + 10, size, size);
+  const w = Math.min(pageW, pageH) * 0.48;
+  const h = w * 1.016;
+  doc.addImage(wmLogoUrl, 'PNG', (pageW - w) / 2, (pageH - h) / 2 + 8, w, h);
 }
 
 function drawBrandedHeader(

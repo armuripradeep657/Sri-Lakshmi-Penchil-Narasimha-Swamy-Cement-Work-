@@ -25,7 +25,8 @@ export const TELUGU_BUSINESS_NAME = 'శ్రీ లక్ష్మి పె�
 export const TELUGU_SHORT_APP_NAME = 'ఎస్‌ఎల్‌పి బిల్లింగ్';
 export const TELUGU_PROPRIETOR_DEFAULT = 'ఆర్మురి ప్రసాద్';
 export const TELUGU_ADDRESS_DEFAULT = 'సిమెంట్ వర్క్స్ యార్డ్, మెయిన్ రోడ్, ఆంధ్ర ప్రదేశ్';
-export const TELUGU_FOOTER_DEFAULT = 'శ్రీ లక్ష్మి పెంచిల్ నరసింహ స్వామి సిమెంట్ వర్క్స్‌ను ఎంచుకున్నందుకు ధన్యవాదాలు!';
+export const ENGLISH_FOOTER_DEFAULT = 'Thank you for choosing SLPNSCW';
+export const TELUGU_FOOTER_DEFAULT = 'SLPNSCW ను ఎంచుకున్నందుకు ధన్యవాదాలు';
 export const TELUGU_INVOICE_NOTES_DEFAULT = 'అన్ని ప్రీకాస్ట్ సిమెంట్ ఉత్పత్తులు పంపే ముందు నాణ్యత తనిఖీ చేయబడతాయి.';
 export const TELUGU_WALKIN_CUSTOMER = 'సాధారణ కస్టమర్';
 
@@ -236,14 +237,18 @@ export function translateAddress(address: string | null | undefined, language: L
 
 export function translateFooterMessage(message: string | null | undefined, language: Language): string {
   const clean = (message || '').trim();
+  const lower = clean.toLowerCase();
   const isDefaultFooter =
     !clean ||
-    clean.toLowerCase().includes('thank you for choosing sri lakshmi') ||
-    clean.toLowerCase().includes('thank you for your business') ||
-    clean.toLowerCase().includes('thank you for shopping with us') ||
+    lower.includes('thank you for choosing sri lakshmi') ||
+    lower.includes('thank you for choosing slpnscw') ||
+    lower.includes('thank you for your business') ||
+    lower.includes('thank you for shopping with us') ||
+    lower.includes('thank you! visit again') ||
+    clean === 'శ్రీ లక్ష్మి పెంచిల్ నరసింహ స్వామి సిమెంట్ వర్క్స్‌ను ఎంచుకున్నందుకు ధన్యవాదాలు!' ||
     clean === TELUGU_FOOTER_DEFAULT;
   if (language !== 'te') {
-    return isDefaultFooter ? 'Thank you for your business!' : clean;
+    return isDefaultFooter ? ENGLISH_FOOTER_DEFAULT : clean;
   }
   return isDefaultFooter ? TELUGU_FOOTER_DEFAULT : clean;
 }

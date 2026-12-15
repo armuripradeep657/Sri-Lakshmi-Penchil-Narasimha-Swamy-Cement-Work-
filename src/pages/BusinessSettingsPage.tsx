@@ -872,6 +872,8 @@ export const BusinessSettingsPage: React.FC = () => {
             src={resolveBusinessLogoUrl(logoUrl, language)}
             alt={tr(language, 'Business Emblem', 'వ్యాపార లోగో')}
             className="w-16 h-16 rounded-xl object-contain bg-white p-0.5 border border-[#E5DDD3] dark:border-slate-700"
+            loading="lazy"
+            decoding="async"
           />
           <div className="space-y-1 text-xs">
             <div className="font-medium text-[#2D3138] dark:text-slate-300">
@@ -1555,6 +1557,8 @@ export const BusinessSettingsPage: React.FC = () => {
                 alt={translateBusinessName(business?.name, language)}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain"
+                loading="lazy"
+                decoding="async"
               />
             </div>
             <div className="min-w-0">

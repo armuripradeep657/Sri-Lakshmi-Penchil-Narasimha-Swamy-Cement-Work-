@@ -573,6 +573,8 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                       alt={bizTitle}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-contain"
+                      loading="lazy"
+                      decoding="async"
                     />
                   </div>
                   <div className="text-center sm:text-left space-y-1">

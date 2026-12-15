@@ -1,12 +1,12 @@
 import QRCode from 'qrcode';
 import jsQR from 'jsqr';
 import { jsPDF } from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import * as XLSX from 'xlsx';
 import { Bill, BillItem, Business, BusinessSettings, Language, Product, UpiSetting } from '../types/billing';
 import { formatTimestamp } from './firebase';
 import { drawCode128OnCanvas, generateShareableBillImage, getBillVerificationBarcode } from './barcodeAndBillImage';
-import { resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './seedData';
+import { resolveBusinessLogoUrl } from './seedData';
+import { buildCompositeWatermarkDataUrl } from './brandWatermark';
 import {
   formatAppDate,
   translateAddress,
@@ -15,7 +15,6 @@ import {
   translateCustomerName,
   translateFooterMessage,
   translatePaymentMethod,
-  translatePersonName,
   translateProprietor,
   translateVariantLabel,
 } from './i18n';
@@ -118,231 +117,34 @@ export async function generateA4InvoicePdf(params: {
   const { bill, items, business, settings, upi, products = [], language = 'en' } = params;
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
 
-  // jsPDF built-in Helvetica does not support Telugu Unicode glyphs; render crisp Canvas-2D PNG and embed onto A4.
-  if (language === 'te') {
-    const { dataUrl } = await generateShareableBillImage({
-      bill,
-      items,
-      business,
-      upi: settings?.showQrCode === false ? null : upi,
-      products,
-      language: 'te',
-    });
-    const img = new Image();
-    img.src = dataUrl;
-    await new Promise<void>((resolve) => {
-      img.onload = () => resolve();
-      img.onerror = () => resolve();
-    });
-    const pageW = 210;
-    const pageH = 297;
-    const marginMm = 8;
-    const maxW = pageW - marginMm * 2;
-    const maxH = pageH - marginMm * 2;
-    const aspect = img.width && img.height ? img.height / img.width : 1.3;
-    let drawW = maxW;
-    let drawH = drawW * aspect;
-    if (drawH > maxH) {
-      drawH = maxH;
-      drawW = drawH / aspect;
-    }
-    const offsetX = (pageW - drawW) / 2;
-    doc.addImage(dataUrl, 'PNG', offsetX, marginMm, drawW, drawH);
-    return doc;
-  }
-
-  // Centered paper background logo watermark (box-free transparent)
-  const wmLogoUrl = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'en'), false, 0.12);
-  if (wmLogoUrl) {
-    doc.addImage(wmLogoUrl, 'PNG', 55, 108, 100, 100);
-  }
-
-  // Navy header bar + bronze accent rule
-  doc.setFillColor(11, 31, 68);
-  doc.rect(0, 0, 210, 36, 'F');
-  doc.setFillColor(154, 67, 7);
-  doc.rect(0, 36, 210, 1.4, 'F');
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(15);
-  doc.text(translateBusinessName(business.name, 'en'), 14, 14, { maxWidth: 126 });
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  const enProprietor = translateProprietor(business.proprietor, 'en');
-  const enAddress = translateAddress(business.address, 'en');
-  const contactLine = [
-    enProprietor ? `Proprietor: ${enProprietor}` : '',
-    business.phone ? `Ph: ${business.phone}` : '',
-    business.gstin ? `GSTIN: ${business.gstin}` : '',
-  ]
-    .filter(Boolean)
-    .join('  |  ');
-  doc.text(contactLine, 14, 22, { maxWidth: 132 });
-  if (enAddress) {
-    doc.text(enAddress, 14, 28, { maxWidth: 132 });
-  }
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13.5);
-  doc.text('TAX INVOICE', 196, 15, { align: 'right' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(`Invoice #: ${bill.billNumber}`, 196, 22, { align: 'right' });
-  doc.text(`Date: ${formatTimestamp(bill.createdAt).toLocaleString('en-IN')}`, 196, 28, { align: 'right' });
-
-  // Customer block
-  doc.setTextColor(15, 23, 42);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text('BILL TO:', 14, 46);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(10);
-  doc.text(translateCustomerName(bill.customerName, 'en'), 14, 52);
-  if (bill.customerMobile) doc.text(`Mobile: ${bill.customerMobile}`, 14, 57);
-  if (bill.customerAddress) doc.text(`Address: ${bill.customerAddress}`, 14, 62);
-
-  // Status block on right
-  doc.setFont('helvetica', 'bold');
-  doc.text('PAYMENT STATUS:', 196, 46, { align: 'right' });
-  doc.setFont('helvetica', 'normal');
-  doc.text(`${bill.paymentStatus.toUpperCase()} (${bill.paymentMethod})`, 196, 52, { align: 'right' });
-  doc.text(`Created By: ${translatePersonName(bill.createdByName, 'en')}`, 196, 57, { align: 'right' });
-
-  // Items table
-  const tableRows = items.map((item, index) => [
-    String(index + 1),
-    item.variantLabel ? `${item.productName} (${item.variantLabel})` : item.productName,
-    String(item.quantity),
-    item.unitPrice.toFixed(2),
-    item.discount.toFixed(2),
-    item.lineTotal.toFixed(2),
-  ]);
-
-  autoTable(doc, {
-    startY: 70,
-    head: [['#', 'Product & Specification', 'Qty', 'Rate (Rs.)', 'Disc (Rs.)', 'Total (Rs.)']],
-    body: tableRows,
-    theme: 'grid',
-    headStyles: { fillColor: [11, 31, 68], textColor: 255, fontSize: 9 },
-    bodyStyles: { fontSize: 9, textColor: [15, 23, 42] },
-    columnStyles: {
-      0: { cellWidth: 10, halign: 'center' },
-      2: { cellWidth: 18, halign: 'right' },
-      3: { cellWidth: 26, halign: 'right' },
-      4: { cellWidth: 24, halign: 'right' },
-      5: { cellWidth: 30, halign: 'right' },
-    },
+  // Render our crisp geometric A4 Invoice design identically for both English & Telugu PDF downloads
+  const { dataUrl } = await generateShareableBillImage({
+    bill,
+    items,
+    business,
+    upi: settings?.showQrCode === false ? null : upi,
+    products,
+    language,
+    footerMessage: settings?.footerMessage,
   });
-
-  const finalY = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY || 130;
-  let y = finalY + 10;
-
-  // Totals box on right
-  doc.setFontSize(9.5);
-  doc.text(`Subtotal:`, 140, y);
-  doc.text(`Rs. ${bill.subtotal.toFixed(2)}`, 196, y, { align: 'right' });
-  y += 6;
-
-  if (bill.discountAmount > 0) {
-    doc.text(`Discount:`, 140, y);
-    doc.text(`- Rs. ${bill.discountAmount.toFixed(2)}`, 196, y, { align: 'right' });
-    y += 6;
+  const img = new Image();
+  img.src = dataUrl;
+  await new Promise<void>((resolve) => {
+    img.onload = () => resolve();
+    img.onerror = () => resolve();
+  });
+  const pageW = 210;
+  const pageH = 297;
+  const aspect = img.width && img.height ? img.height / img.width : 297 / 210;
+  let drawW = pageW;
+  let drawH = drawW * aspect;
+  if (drawH > pageH) {
+    drawH = pageH;
+    drawW = drawH / aspect;
   }
-
-  if ((bill.totalTax || 0) > 0) {
-    if (bill.gstType === 'CGST_SGST' && ((bill.cgstAmount || 0) > 0 || (bill.sgstAmount || 0) > 0)) {
-      doc.text(`CGST:`, 140, y);
-      doc.text(`+ Rs. ${(bill.cgstAmount || 0).toFixed(2)}`, 196, y, { align: 'right' });
-      y += 6;
-      doc.text(`SGST:`, 140, y);
-      doc.text(`+ Rs. ${(bill.sgstAmount || 0).toFixed(2)}`, 196, y, { align: 'right' });
-      y += 6;
-    } else if (bill.gstType === 'IGST' && (bill.igstAmount || 0) > 0) {
-      doc.text(`IGST:`, 140, y);
-      doc.text(`+ Rs. ${(bill.igstAmount || 0).toFixed(2)}`, 196, y, { align: 'right' });
-      y += 6;
-    } else {
-      doc.text(`GST / Tax:`, 140, y);
-      doc.text(`+ Rs. ${(bill.totalTax || 0).toFixed(2)}`, 196, y, { align: 'right' });
-      y += 6;
-    }
-  }
-
-  if ((bill.labourCharge || 0) > 0) {
-    const labLabel =
-      (bill.labourRatePerPiece || 0) > 0
-        ? `Labour (Rs.${Number(bill.labourRatePerPiece).toFixed(2)}/pc):`
-        : `Labour Charges:`;
-    doc.text(labLabel, 140, y);
-    doc.text(`+ Rs. ${(bill.labourCharge || 0).toFixed(2)}`, 196, y, { align: 'right' });
-    y += 6;
-  }
-
-  if ((bill.autoCharge || 0) > 0) {
-    doc.text(`Auto Charges:`, 140, y);
-    doc.text(`+ Rs. ${(bill.autoCharge || 0).toFixed(2)}`, 196, y, { align: 'right' });
-    y += 6;
-  }
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.text(`Grand Total:`, 140, y + 2);
-  doc.text(`Rs. ${bill.grandTotal.toFixed(2)}`, 196, y + 2, { align: 'right' });
-  y += 9;
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
-  doc.text(`Amount Paid:`, 140, y);
-  doc.text(`Rs. ${bill.amountPaid.toFixed(2)}`, 196, y, { align: 'right' });
-  y += 6;
-  doc.text(`Pending Balance:`, 140, y);
-  doc.text(`Rs. ${bill.pendingBalance.toFixed(2)}`, 196, y, { align: 'right' });
-
-  // Conditional UPI QR on left ONLY if due > 0, otherwise AMOUNT PAID badge
-  if (bill.pendingBalance > 0 && upi?.upiId && settings?.showQrCode !== false) {
-    const uri = buildUpiUri({
-      upiId: upi.upiId,
-      payeeName: upi.accountHolderName || business.name,
-      amount: bill.pendingBalance,
-      billNumber: bill.billNumber,
-    });
-    const qrData = await QRCode.toDataURL(uri, { width: 140, margin: 1 });
-    doc.addImage(qrData, 'PNG', 14, finalY + 8, 28, 28);
-    doc.setFontSize(8);
-    doc.setTextColor(180, 83, 9);
-    doc.setFont('helvetica', 'bold');
-    doc.text(`Scan to Pay Due: Rs. ${bill.pendingBalance.toFixed(2)}`, 14, finalY + 39);
-  } else {
-    doc.setFillColor(236, 253, 245);
-    doc.setDrawColor(110, 231, 183);
-    doc.roundedRect(14, finalY + 10, 68, 24, 2, 2, 'FD');
-    doc.setTextColor(4, 120, 87);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12);
-    doc.text('AMOUNT PAID', 19, finalY + 21);
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.text(`Rs. ${bill.amountPaid.toFixed(2)} (${bill.paymentMethod})`, 19, finalY + 28);
-  }
-
-  // Verification Barcode at bottom
-  const verificationCode = getBillVerificationBarcode(bill);
-  const barcodePng = renderBarcodePngDataUrl(verificationCode);
-  if (barcodePng) {
-    doc.addImage(barcodePng, 'PNG', 65, 253, 80, 17);
-    doc.setFontSize(7.5);
-    doc.setTextColor(100, 116, 139);
-    doc.text(`Scan Barcode to Verify Bill (${verificationCode})`, 105, 274, { align: 'center' });
-  }
-
-  // Footer
-  doc.setFontSize(8.5);
-  doc.setTextColor(100, 116, 139);
-  const footer = settings?.footerMessage || 'Thank you for your business!';
-  doc.text(footer, 105, 282, { align: 'center' });
-
+  const offsetX = (pageW - drawW) / 2;
+  const offsetY = (pageH - drawH) / 2;
+  doc.addImage(dataUrl, 'PNG', offsetX, offsetY, drawW, drawH);
   return doc;
 }
 
@@ -616,7 +418,12 @@ async function renderTeluguThermalReceiptCanvas(params: {
   if (fCtx) {
     fCtx.fillStyle = '#FFFFFF';
     fCtx.fillRect(0, 0, finalCanvas.width, finalCanvas.height);
-    const wmData = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'te'), false, 0.14);
+    const wmData = await buildCompositeWatermarkDataUrl({
+      proprietor: business.proprietor,
+      phone: business.phone,
+      language: 'te',
+      alpha: 0.17,
+    });
     if (wmData) {
       const wmImg = new Image();
       wmImg.src = wmData;
@@ -624,13 +431,14 @@ async function renderTeluguThermalReceiptCanvas(params: {
         wmImg.onload = () => res();
         wmImg.onerror = () => res();
       });
-      const wmSize = paperWidth === '58mm' ? 180 : 250;
+      const wmW = paperWidth === '58mm' ? 210 : 285;
+      const wmH = Math.round(wmW * 1.016);
       fCtx.drawImage(
         wmImg,
-        (finalCanvas.width - wmSize) / 2,
-        (finalCanvas.height - wmSize) / 2,
-        wmSize,
-        wmSize
+        (finalCanvas.width - wmW) / 2,
+        (finalCanvas.height - wmH) / 2,
+        wmW,
+        wmH
       );
     }
     fCtx.drawImage(canvas, 0, 0);
@@ -704,12 +512,18 @@ export async function generateThermalReceiptPdf(params: {
     format: [widthMm, estHeight],
   });
 
-  const thermalWm = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(business.logoUrl, 'en'), false, 0.14);
+  const thermalWm = await buildCompositeWatermarkDataUrl({
+    proprietor: business.proprietor,
+    phone: business.phone,
+    language: 'en',
+    alpha: 0.17,
+  });
   let y = 7;
   const centerX = widthMm / 2;
   if (thermalWm) {
-    const wmMm = paperWidth === '58mm' ? 30 : 42;
-    doc.addImage(thermalWm, 'PNG', centerX - wmMm / 2, estHeight / 2 - wmMm / 2, wmMm, wmMm);
+    const wmW = paperWidth === '58mm' ? 38 : 50;
+    const wmH = wmW * 1.016;
+    doc.addImage(thermalWm, 'PNG', centerX - wmW / 2, estHeight / 2 - wmH / 2, wmW, wmH);
   }
 
   if (logoDataUrl) {
@@ -826,7 +640,7 @@ export async function generateThermalReceiptPdf(params: {
 
   doc.setFont('courier', 'normal');
   doc.setFontSize(7.5);
-  const fLines = doc.splitTextToSize(footerMessage || 'Thank you! Visit Again.', contentWidth);
+  const fLines = doc.splitTextToSize(translateFooterMessage(footerMessage, 'en'), contentWidth);
   doc.text(fLines, centerX, y, { align: 'center' });
 
   return doc;
@@ -855,7 +669,7 @@ export function buildEscPosReceiptBytes(bill: Bill, items: BillItem[], business:
   lines.push(`PAID (${bill.paymentMethod}): Rs.${bill.amountPaid.toFixed(2)}`);
   lines.push(`BALANCE  : Rs.${bill.pendingBalance.toFixed(2)}`);
   lines.push('--------------------------------');
-  lines.push(footer || 'Thank you for your business!');
+  lines.push(translateFooterMessage(footer, 'en'));
   lines.push('\n\n\n');
 
   const encoder = new TextEncoder();

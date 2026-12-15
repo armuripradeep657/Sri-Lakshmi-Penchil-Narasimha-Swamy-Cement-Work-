@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowRight,
@@ -34,7 +34,6 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { AnimatedLogoBackdrop } from './components/AnimatedLogoBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LegalFooterLinks } from './components/LegalModals';
 import { LiquidGlassBottomNav } from './components/LiquidGlassBottomNav';
@@ -42,6 +41,7 @@ import { MpinSetupGate } from './components/MpinSetupGate';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { PWAInstallPopup } from './components/PWAInstallPopup';
+import { PaymentSuccessOverlay } from './components/PaymentSuccessOverlay';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { BillingDataProvider, CartItemInput, useBillingData } from './context/BillingDataContext';
 import { apiFetch } from './lib/apiClient';
@@ -54,8 +54,9 @@ import {
   syncAppBadge,
 } from './lib/mobileNotifications';
 import { installAudioUnlockListeners, playLowStockAlertSound } from './lib/lowStockSound';
+import { installPaymentAudioUnlock } from './lib/paymentSuccessSound';
 import { SecurityWarningEvent, subscribeSecurityWarnings } from './lib/securityGuard';
-import { getCopyrightNotice, parseVariantStocks, resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from './lib/seedData';
+import { getCopyrightNotice, parseVariantStocks, resolveBusinessLogoUrl } from './lib/seedData';
 import { getDefaultProductImage, resolveProductImage } from './lib/productImages';
 import { formatCurrency } from './lib/upiAndExport';
 import {
@@ -69,6 +70,7 @@ import {
 } from './lib/i18n';
 import { NavPageId, Product } from './types/billing';
 
+import { TempleBrickIntroAnimation } from './components/TempleBrickIntroAnimation';
 import { LoginPage } from './pages/LoginPage';
 import { PublicInvoicePortal } from './pages/PublicInvoicePortal';
 import { NewBillingPage } from './pages/NewBillingPage';
@@ -310,8 +312,9 @@ const AuthenticatedShell: React.FC = () => {
     null
   );
 
-  // Unlock Web Audio context on first user gesture so real-time low-stock chimes always play
+  // Unlock Web Audio contexts on first user gesture so low-stock & payment chimes always play
   useEffect(() => {
+    installPaymentAudioUnlock();
     return installAudioUnlockListeners();
   }, []);
 
@@ -660,7 +663,6 @@ const AuthenticatedShell: React.FC = () => {
   };
 
   const logoSrc = resolveBusinessLogoUrl(business?.logoUrl, language);
-  const watermarkSrc = resolveWatermarkLogoUrl(business?.logoUrl, language);
   const copyrightText = getCopyrightNotice(business?.name, language);
   const brandTitle = translateBusinessName(business?.name, language);
   const proprietorText = translateProprietor(business?.proprietor, language);
@@ -686,6 +688,8 @@ const AuthenticatedShell: React.FC = () => {
               alt={brandTitle}
               referrerPolicy="no-referrer"
               className="w-10 h-10 rounded-full object-contain bg-white p-0.5 border-2 border-[#D49B38] dark:border-amber-500/70 shadow-xs shrink-0"
+              loading="eager"
+              decoding="async"
             />
             {!sidebarCollapsed && (
               <div className="min-w-0">
@@ -789,6 +793,8 @@ const AuthenticatedShell: React.FC = () => {
                   src={userAccount.photoDataUrl}
                   alt={displayUserName}
                   className="w-8 h-8 rounded-full object-cover border border-[#DFD7CC] shrink-0"
+                  loading="lazy"
+                  decoding="async"
                 />
               ) : (
                 <div className="w-8 h-8 rounded-full bg-[#0A2240] text-white text-xs font-bold flex items-center justify-center shrink-0">
@@ -831,11 +837,12 @@ const AuthenticatedShell: React.FC = () => {
         </div>
       </aside>
 
-      {/* Centered Entire-App Animated First-Logo Background (Non-Blocking, Full-Attention Logo Animation) */}
-      <AnimatedLogoBackdrop
-        src={watermarkSrc}
-        intensity="app"
-        className={`fixed inset-0 z-[25] ${
+      {/* Centered Entire-App Living Temple Brick & Lord Narasimha Swamy Background Animation (Same as Login/MPIN) */}
+      <TempleBrickIntroAnimation
+        mode="background"
+        variant="app"
+        language={language}
+        className={`no-print fixed inset-0 z-[25] ${
           sidebarCollapsed ? 'lg:pl-[76px]' : 'lg:pl-[252px]'
         }`}
       />
@@ -857,6 +864,8 @@ const AuthenticatedShell: React.FC = () => {
               alt={brandTitle}
               referrerPolicy="no-referrer"
               className="w-10 h-10 rounded-full object-contain bg-white p-0.5 border-2 border-[#D49B38] dark:border-amber-400/80 shrink-0 shadow-[0_2px_10px_rgba(180,122,34,0.28)]"
+              loading="eager"
+              decoding="async"
             />
             <h1 className="font-regal font-bold text-[12.5px] sm:text-[15.5px] lg:text-[17px] tracking-[0.04em] leading-snug text-center bg-gradient-to-r from-[#5A340E] via-[#9C6318] to-[#0B1F3A] dark:from-[#FDE68A] dark:via-[#F5C15C] dark:to-white bg-clip-text text-transparent">
               {brandTitle}
@@ -937,6 +946,8 @@ const AuthenticatedShell: React.FC = () => {
                     src={userAccount.photoDataUrl}
                     alt={displayUserName}
                     className="w-9 h-9 rounded-full object-cover border border-[#DFD7CC] shrink-0"
+                    loading="lazy"
+                    decoding="async"
                   />
                 ) : (
                   <div className="w-9 h-9 rounded-full bg-[#0A2240] text-white font-bold text-xs flex items-center justify-center shrink-0">
@@ -1042,6 +1053,8 @@ const AuthenticatedShell: React.FC = () => {
                     alt={brandTitle}
                     referrerPolicy="no-referrer"
                     className="w-9 h-9 rounded-full object-contain bg-white p-0.5 border border-[#D49B38] shrink-0"
+                    loading="lazy"
+                    decoding="async"
                   />
                   <span className="font-regal font-bold text-xs leading-snug text-[#0A2240] dark:text-white">
                     {brandTitle}
@@ -1164,6 +1177,8 @@ const AuthenticatedShell: React.FC = () => {
                   src={cartPopToast.thumb}
                   alt={cartPopToast.title}
                   referrerPolicy="no-referrer"
+                  loading="lazy"
+                  decoding="async"
                   onError={(e) => {
                     if (e.currentTarget.src !== cartPopToast.fallbackThumb) {
                       e.currentTarget.src = cartPopToast.fallbackThumb;
@@ -1301,73 +1316,24 @@ function markMpinSetupSkipped(uid: string | null): void {
   }
 }
 
-const SPLASH_ORBS: Array<{ left: string; top: string; size: number; delay: number }> = [
-  { left: '22%', top: '36%', size: 6, delay: 0.1 },
-  { left: '78%', top: '33%', size: 8, delay: 0.25 },
-  { left: '19%', top: '65%', size: 5, delay: 0.4 },
-  { left: '80%', top: '60%', size: 6, delay: 0.2 },
-  { left: '49%', top: '26%', size: 5, delay: 0.35 },
-  { left: '65%', top: '72%', size: 4, delay: 0.5 },
-];
-
 const RootRouter: React.FC = () => {
   const { authReady, activeUid, userAccount, accessDeniedReason, deviceRevoked, mpinLocked, language } = useAuth();
-  const fullSplashTitle = translateBusinessName(undefined, language);
   const [launchSplashVisible, setLaunchSplashVisible] = useState(true);
-  const [typedCount, setTypedCount] = useState(0);
   const [mpinSetupDismissed, setMpinSetupDismissed] = useState(false);
   const [unlockBurstVisible, setUnlockBurstVisible] = useState(false);
   const wasOnLoginRef = useRef(false);
 
-  // Unique letter-by-letter company name typing animation that completes cleanly before opening Login/App
+  const handleSplashComplete = useCallback(() => {
+    setLaunchSplashVisible(false);
+  }, []);
+
+  // Hard safety cap so launch intro never stalls opening Login / MPIN
   useEffect(() => {
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-
-    if (prefersReduced) {
-      setTypedCount(fullSplashTitle.length);
-      const quickTimer = window.setTimeout(() => setLaunchSplashVisible(false), 600);
-      return () => window.clearTimeout(quickTimer);
-    }
-
-    setTypedCount(0);
-    let idx = 0;
-    let finishTimer: number | undefined;
-    const totalChars = fullSplashTitle.length;
-    const charStepMs = Math.max(24, Math.min(36, Math.round(1650 / Math.max(1, totalChars))));
-
-    const startDelay = window.setTimeout(() => {
-      const interval = window.setInterval(() => {
-        idx += 1;
-        setTypedCount(idx);
-        if (idx >= totalChars) {
-          window.clearInterval(interval);
-          finishTimer = window.setTimeout(() => {
-            setLaunchSplashVisible(false);
-          }, 520);
-        }
-      }, charStepMs);
-
-      // Clean up interval if unmounted mid-typing
-      cleanupInterval = () => window.clearInterval(interval);
-    }, 220);
-
-    let cleanupInterval: (() => void) | undefined;
-
-    // Hard safety cap so splash never interrupts or stalls opening the app
     const safetyTimer = window.setTimeout(() => {
-      setTypedCount(totalChars);
       setLaunchSplashVisible(false);
-    }, 3400);
-
-    return () => {
-      window.clearTimeout(startDelay);
-      if (cleanupInterval) cleanupInterval();
-      if (finishTimer) window.clearTimeout(finishTimer);
-      window.clearTimeout(safetyTimer);
-    };
-  }, [fullSplashTitle]);
+    }, 4400);
+    return () => window.clearTimeout(safetyTimer);
+  }, []);
 
   useEffect(() => {
     setMpinSetupDismissed(isMpinSetupSkipped(activeUid));
@@ -1391,102 +1357,13 @@ const RootRouter: React.FC = () => {
   }, [isOnLoginScreen, activeUid, userAccount, mpinLocked, accessDeniedReason, deviceRevoked]);
 
   if (!authReady || launchSplashVisible) {
-    const typedText = fullSplashTitle.slice(0, typedCount);
-    const typingComplete = typedCount >= fullSplashTitle.length;
-    const splashLogo = resolveBusinessLogoUrl(undefined, language);
-
     return (
-      <div className="h-[100dvh] w-full bg-[radial-gradient(circle_at_50%_42%,#FFFDF7_0%,#F6EEDB_48%,#EAE0C7_100%)] dark:bg-[radial-gradient(circle_at_50%_42%,#241A0D_0%,#171007_55%,#0F0A04_100%)] text-[#6C4E1E] dark:text-[#F4D58D] flex flex-col items-center justify-center p-6 relative overflow-hidden select-none">
-        {/* Warm Sunlit Radiating Rays & Floating Gold Particles */}
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-          <div className="absolute inset-0 slp-sunburst-rays-center" />
-          <motion.div
-            animate={{ scale: [0.94, 1.08, 0.94], opacity: [0.5, 0.9, 0.5] }}
-            transition={{ duration: 2.8, repeat: Infinity, ease: 'easeInOut' }}
-            className="absolute top-[42%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[320px] h-[320px] sm:w-[400px] sm:h-[400px] rounded-full bg-[radial-gradient(circle,rgba(244,205,112,0.46)_0%,rgba(232,188,88,0.16)_52%,transparent_75%)]"
-          />
-          {SPLASH_ORBS.map((orb, idx) => (
-            <motion.span
-              key={idx}
-              initial={{ opacity: 0, scale: 0.4 }}
-              animate={{ opacity: [0.3, 0.92, 0.3], y: [0, -10, 0], scale: [0.88, 1.18, 0.88] }}
-              transition={{ duration: 2.6 + idx * 0.25, delay: orb.delay, repeat: Infinity, ease: 'easeInOut' }}
-              className="absolute rounded-full bg-[#D9A136] dark:bg-[#F5C15C] shadow-[0_0_8px_rgba(217,161,54,0.65)]"
-              style={{
-                left: orb.left,
-                top: orb.top,
-                width: `${orb.size}px`,
-                height: `${orb.size}px`,
-              }}
-            />
-          ))}
-        </div>
-
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="relative z-10 flex flex-col items-center text-center max-w-md w-full px-3"
-        >
-          {/* Unique Animated First Logo Medallion with Dual Counter-Rotating Golden Rings */}
-          <div className="relative w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center">
-            {/* Outer Dashed Orbital Golden Ring */}
-            <motion.div
-              aria-hidden="true"
-              animate={{ rotate: 360 }}
-              transition={{ duration: 16, repeat: Infinity, ease: 'linear' }}
-              className="absolute inset-0 rounded-full border border-dashed border-[#C7963A]/55 dark:border-[#F5C15C]/40"
-            />
-            {/* Inner Counter-Rotating Halo Arc */}
-            <motion.div
-              aria-hidden="true"
-              animate={{ rotate: -360 }}
-              transition={{ duration: 11, repeat: Infinity, ease: 'linear' }}
-              className="absolute inset-3 rounded-full border-[1.5px] border-transparent border-t-[#B88228] border-r-[#DFB65D]/60 dark:border-t-[#F5C15C] dark:border-r-[#F5C15C]/40"
-            />
-            {/* Soft Warm Golden Radial Aura */}
-            <div
-              aria-hidden="true"
-              className="absolute inset-5 rounded-full bg-[radial-gradient(circle,rgba(255,248,220,0.95)_0%,rgba(235,192,98,0.45)_60%,transparent_80%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.34)_0%,rgba(217,154,46,0.12)_65%,transparent_85%)] blur-md"
-            />
-            {/* Official First Logo Medallion */}
-            <motion.div
-              initial={{ scale: 0.72, opacity: 0, rotate: -6 }}
-              animate={{ scale: 1, opacity: 1, rotate: 0 }}
-              transition={{ type: 'spring', stiffness: 210, damping: 18 }}
-              className="relative w-44 h-44 sm:w-52 sm:h-52 rounded-full bg-white border-[3px] border-[#DFB65D] shadow-[0_14px_44px_rgba(176,129,42,0.42)] overflow-hidden p-1"
-            >
-              <img
-                src={splashLogo}
-                alt={fullSplashTitle}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain rounded-full"
-              />
-            </motion.div>
-          </div>
-
-          {/* Full Company Name Typing Animation */}
-          <div className="mt-6 min-h-[56px] sm:min-h-[60px] flex flex-col items-center justify-center w-full">
-            <h1 className="font-display font-extrabold text-sm sm:text-base tracking-[0.14em] uppercase text-[#0A2240] dark:text-[#F6DC97] leading-relaxed max-w-[340px] sm:max-w-[420px]">
-              <span>{typedText}</span>
-              <span
-                aria-hidden="true"
-                className={`inline-block align-middle ml-0.5 w-[2.5px] h-[1.15em] rounded-full bg-[#B88228] dark:bg-[#F5C15C] ${
-                  typingComplete ? 'opacity-0 transition-opacity duration-300' : 'animate-pulse'
-                }`}
-              />
-            </h1>
-            {/* Golden Sweep Accent Line Once Full Name Finishes Typing */}
-            <motion.div
-              aria-hidden="true"
-              initial={{ scaleX: 0, opacity: 0 }}
-              animate={{ scaleX: typingComplete ? 1 : 0.25, opacity: typingComplete ? 1 : 0.35 }}
-              transition={{ duration: 0.42, ease: [0.16, 1, 0.3, 1] }}
-              className="mt-2.5 h-[2px] w-36 rounded-full bg-gradient-to-r from-transparent via-[#C7963A] dark:via-[#F5C15C] to-transparent origin-center"
-            />
-          </div>
-        </motion.div>
-      </div>
+      <TempleBrickIntroAnimation
+        mode="splash"
+        language={language}
+        onComplete={handleSplashComplete}
+        onSkip={handleSplashComplete}
+      />
     );
   }
 
@@ -1520,6 +1397,7 @@ const RootRouter: React.FC = () => {
   return (
     <BillingDataProvider>
       <AuthenticatedShell />
+      <PaymentSuccessOverlay />
       <PWAInstallPopup />
       {/* Smooth Warm Ivory Dissolve Into App (Matches Video 00:08 → 00:09) */}
       <AnimatePresence>

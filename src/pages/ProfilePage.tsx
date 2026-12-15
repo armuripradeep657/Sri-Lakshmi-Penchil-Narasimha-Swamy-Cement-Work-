@@ -412,6 +412,8 @@ export const ProfilePage: React.FC = () => {
               src={photoDataUrl}
               alt={translatePersonName(userAccount.displayName, language)}
               className="w-16 h-16 rounded-full object-cover border-2 border-cyan-300 shadow shrink-0"
+              loading="lazy"
+              decoding="async"
             />
           ) : (
             <div className="w-16 h-16 rounded-full bg-white/15 border-2 border-white/30 flex items-center justify-center shrink-0">
@@ -707,6 +709,8 @@ export const ProfilePage: React.FC = () => {
                 src={photoDataUrl}
                 alt={tr(language, 'Profile Preview', 'ప్రొఫైల్ ప్రివ్యూ')}
                 className="w-20 h-20 rounded-2xl object-cover border-2 border-[#DFD7CC] shadow-sm"
+                loading="lazy"
+                decoding="async"
               />
             ) : (
               <div className="w-20 h-20 rounded-2xl bg-[#F6F1EA] border-2 border-dashed border-[#DFD7CC] flex items-center justify-center text-[#9A4307]">

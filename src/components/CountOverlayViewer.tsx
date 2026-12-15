@@ -223,6 +223,8 @@ export const CountOverlayViewer: React.FC<CountOverlayViewerProps> = ({
             alt={tr(language, 'Captured items for counting', 'లెక్కింపు కోసం తీసిన ఫోటో')}
             draggable={false}
             className="block max-h-[540px] w-auto max-w-full object-contain pointer-events-none"
+            loading="lazy"
+            decoding="async"
           />
 
           {/* Subtle Dimming Outside White ROI Frame */}

@@ -1118,6 +1118,8 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                     {/* Full-Bleed Product Photo + Top-Right Stock Overlay */}
                     <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#EFEAE0] dark:bg-slate-800">
                       <img
+                  loading="lazy"
+                  decoding="async"
                         src={thumbSrc}
                         alt={displayName}
                         referrerPolicy="no-referrer"
@@ -1589,6 +1591,8 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5 min-w-0">
                           <img
+                  loading="lazy"
+                  decoding="async"
                             src={imgSrc}
                             alt={cartItemTitle}
                             referrerPolicy="no-referrer"

@@ -345,7 +345,7 @@ export const UpiQrPage: React.FC = () => {
 
         {activeQrDisplay ? (
           <div className="p-4 rounded-xl bg-white border border-[#E5DDD3] shadow-sm">
-            <img src={activeQrDisplay} alt={tr(language, 'Business UPI QR', 'వ్యాపార యూపీఐ క్యూఆర్')} className="w-52 h-52 object-contain mx-auto" />
+            <img src={activeQrDisplay} alt={tr(language, 'Business UPI QR', 'వ్యాపార యూపీఐ క్యూఆర్')} className="w-52 h-52 object-contain mx-auto"  loading="lazy" decoding="async" />
             <div className="mt-2 text-xs font-bold text-[#0A2240]">
               {translateBusinessName(businessName, language) || translateProprietor(accountHolderName, language)}
             </div>

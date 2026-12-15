@@ -323,7 +323,11 @@ export const InvoicesPage: React.FC = () => {
                         </button>
                         {isAdmin && (
                           <button
-                            onClick={() => togglePublicInvoiceRevoke(bill.id, bill.publicToken, !bill.publicLinkRevoked)}
+                            onClick={() => {
+                              void togglePublicInvoiceRevoke(bill.id, bill.publicToken, !bill.publicLinkRevoked).catch((err) => {
+                                console.error('Failed to update customer link status:', err);
+                              });
+                            }}
                             title={
                               bill.publicLinkRevoked
                                 ? tr(language, 'Restore Customer Link', 'కస్టమర్ లింక్‌ను పునరుద్ధరించండి')

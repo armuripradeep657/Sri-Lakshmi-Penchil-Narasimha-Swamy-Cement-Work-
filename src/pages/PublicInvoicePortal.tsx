@@ -24,18 +24,17 @@ import {
   buildUpiUri,
   formatCurrency,
   generateThermalReceiptPdf,
-  loadFadedWatermarkDataUrl,
 } from '../lib/upiAndExport';
 import {
-  drawCode128OnCanvas,
   generateCode128SvgDataUrl,
   generateShareableBillImage,
   getPublicInvoiceVerificationBarcode,
 } from '../lib/barcodeAndBillImage';
 import { getDefaultProductImage, resolveProductImage } from '../lib/productImages';
-import { AnimatedLogoBackdrop } from '../components/AnimatedLogoBackdrop';
-import { ThermalReceiptPreview } from '../components/InvoiceViews';
-import { resolveBusinessLogoUrl, resolveWatermarkLogoUrl } from '../lib/seedData';
+import { TempleBrickIntroAnimation } from '../components/TempleBrickIntroAnimation';
+import { InvoiceWatermarkOverlay } from '../components/InvoiceWatermarkOverlay';
+import { A4GeometricPrintSheet, ThermalReceiptPreview } from '../components/InvoiceViews';
+import { resolveBusinessLogoUrl } from '../lib/seedData';
 import { Bill, BillItem, Business, Language, PublicInvoice, UpiSetting } from '../types/billing';
 import {
   formatAppDate,
@@ -45,6 +44,7 @@ import {
   translateBusinessName,
   translateCartProductName,
   translateCustomerName,
+  translateFooterMessage,
   translatePaymentMethod,
   translateVariantLabel,
 } from '../lib/i18n';
@@ -342,121 +342,39 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
       return;
     }
 
-    if (language === 'te') {
-      const built = pseudoBillData;
-      if (built) {
-        const { dataUrl } = await generateShareableBillImage({
-          bill: built.pseudoBill,
-          items: built.pseudoItems,
-          business: built.pseudoBiz,
-          upi: built.pseudoUpi,
-          language: 'te',
-        });
-        const img = new Image();
-        img.src = dataUrl;
-        await new Promise<void>((res) => {
-          img.onload = () => res();
-          img.onerror = () => res();
-        });
-        const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
-        const pageW = pdf.internal.pageSize.getWidth();
-        const pageH = pdf.internal.pageSize.getHeight();
-        const ratio = img.width > 0 ? img.height / img.width : 1.35;
-        let renderW = pageW - 12;
-        let renderH = renderW * ratio;
-        if (renderH > pageH - 12) {
-          renderH = pageH - 12;
-          renderW = renderH / ratio;
-        }
-        const x = (pageW - renderW) / 2;
-        pdf.addImage(dataUrl, 'PNG', x, 6, renderW, renderH);
-        pdf.save(`${invoice.invoiceNumber}_Telugu_Bill.pdf`);
-        return;
+    if (pseudoBillData) {
+      const { dataUrl } = await generateShareableBillImage({
+        bill: pseudoBillData.pseudoBill,
+        items: pseudoBillData.pseudoItems,
+        business: pseudoBillData.pseudoBiz,
+        upi: pseudoBillData.pseudoUpi,
+        language,
+      });
+      const img = new Image();
+      img.src = dataUrl;
+      await new Promise<void>((res) => {
+        img.onload = () => res();
+        img.onerror = () => res();
+      });
+      const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
+      const pageW = pdf.internal.pageSize.getWidth();
+      const pageH = pdf.internal.pageSize.getHeight();
+      const ratio = img.width > 0 ? img.height / img.width : 297 / 210;
+      let renderW = pageW;
+      let renderH = renderW * ratio;
+      if (renderH > pageH) {
+        renderH = pageH;
+        renderW = renderH / ratio;
       }
+      const x = (pageW - renderW) / 2;
+      const y = (pageH - renderH) / 2;
+      pdf.addImage(dataUrl, 'PNG', x, y, renderW, renderH);
+      pdf.save(
+        language === 'te'
+          ? `${invoice.invoiceNumber}_Telugu_Bill.pdf`
+          : `${invoice.invoiceNumber}_Customer_Bill.pdf`
+      );
     }
-
-    const pdf = new jsPDF({ unit: 'mm', format: 'a4' });
-    const wmLogo = await loadFadedWatermarkDataUrl(resolveWatermarkLogoUrl(undefined, 'en'), false, 0.12);
-    if (wmLogo) {
-      pdf.addImage(wmLogo, 'PNG', 55, 108, 100, 100);
-    }
-    pdf.setFillColor(11, 31, 68);
-    pdf.rect(0, 0, 210, 34, 'F');
-    pdf.setTextColor(255, 255, 255);
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(15);
-    pdf.text(invoice.businessName, 14, 15);
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(9);
-    pdf.text(
-      invoice.businessPhone ? `Ph: ${invoice.businessPhone}` : '',
-      14,
-      22
-    );
-    pdf.text(`Bill #: ${invoice.invoiceNumber}`, 196, 15, { align: 'right' });
-    pdf.text(isDue ? `DUE Rs. ${Number(invoice.pendingBalance || 0).toFixed(2)}` : 'AMOUNT PAID', 196, 22, {
-      align: 'right',
-    });
-
-    pdf.setTextColor(15, 23, 42);
-    pdf.setFontSize(10);
-    pdf.text(`Customer: ${invoice.customerName}`, 14, 46);
-    if (invoice.customerPhoneMasked) pdf.text(`Phone: ${invoice.customerPhoneMasked}`, 14, 52);
-    if (invoice.customerAddress) pdf.text(`Address: ${invoice.customerAddress}`, 14, 58);
-
-    let y = 70;
-    pdf.setFont('helvetica', 'bold');
-    pdf.text('Items', 14, y);
-    y += 7;
-    pdf.setFont('helvetica', 'normal');
-    parsedItems.forEach((it, idx) => {
-      const label = `${idx + 1}. ${it.n}${it.v ? ` (${it.v})` : ''} - ${it.q} x Rs.${it.p.toFixed(2)} = Rs.${it.t.toFixed(2)}`;
-      pdf.text(label, 14, y);
-      y += 6;
-    });
-
-    y += 6;
-    if ((invoice.labourCharge || 0) > 0) {
-      pdf.text(`Labour Charges: + Rs. ${Number(invoice.labourCharge || 0).toFixed(2)}`, 14, y);
-      y += 6;
-    }
-    if ((invoice.autoCharge || 0) > 0) {
-      pdf.text(`Auto Charges: + Rs. ${Number(invoice.autoCharge || 0).toFixed(2)}`, 14, y);
-      y += 6;
-    }
-    pdf.setFont('helvetica', 'bold');
-    pdf.text(`Grand Total: Rs. ${Number(invoice.grandTotal || 0).toFixed(2)}`, 14, y);
-    y += 6;
-    pdf.setFont('helvetica', 'normal');
-    pdf.text(`Paid: Rs. ${Number(invoice.amountPaid || 0).toFixed(2)}`, 14, y);
-    y += 6;
-    pdf.text(`Balance Due: Rs. ${Number(invoice.pendingBalance || 0).toFixed(2)}`, 14, y);
-    y += 10;
-
-    if (isDue && qrUrl) {
-      pdf.addImage(qrUrl, 'PNG', 14, y, 28, 28);
-      pdf.text(`Scan QR to Pay Due: Rs. ${Number(invoice.pendingBalance || 0).toFixed(2)}`, 46, y + 12);
-    } else {
-      pdf.setFont('helvetica', 'bold');
-      pdf.setTextColor(4, 120, 87);
-      pdf.text('STATUS: AMOUNT PAID IN FULL', 14, y + 6);
-    }
-
-    // Add Code128 verification barcode
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = 420;
-      canvas.height = 84;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        drawCode128OnCanvas(ctx, verificationCode || getPublicInvoiceVerificationBarcode(invoice), 10, 4, 400, 54);
-        pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 65, 255, 80, 17);
-      }
-    } catch {
-      // ignore canvas fallback
-    }
-
-    pdf.save(`${invoice.invoiceNumber}_Customer_Bill.pdf`);
   };
 
   const handleSharePaymentLink = async () => {
@@ -536,22 +454,16 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
   };
 
   const portalLogo = resolveBusinessLogoUrl(undefined, language);
-  const portalWatermark = resolveWatermarkLogoUrl(undefined, language);
 
   if (loading) {
     return (
       <div className="relative min-h-screen bg-[#F6F1EA] flex items-center justify-center p-6">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
-        >
-          <img
-            src={portalWatermark}
-            alt=""
-            referrerPolicy="no-referrer"
-            className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
-          />
-        </div>
+        <TempleBrickIntroAnimation
+          mode="background"
+          variant="app"
+          language={language}
+          className="fixed inset-0 z-[25]"
+        />
         <div className="relative z-10 max-w-lg w-full bg-white rounded-2xl border border-[#E5DDD3] p-8 space-y-4 animate-pulse shadow-sm">
           <div className="h-6 bg-[#EFE8DF] rounded w-1/2" />
           <div className="h-4 bg-[#EFE8DF] rounded w-1/3" />
@@ -564,17 +476,12 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
   if (error || !invoice) {
     return (
       <div className="relative min-h-screen bg-[#F6F1EA] flex items-center justify-center p-6">
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 z-[25] flex items-center justify-center"
-        >
-          <img
-            src={portalWatermark}
-            alt=""
-            referrerPolicy="no-referrer"
-            className="w-72 h-72 sm:w-96 sm:h-96 bg-transparent object-contain opacity-[0.11] mix-blend-multiply select-none"
-          />
-        </div>
+        <TempleBrickIntroAnimation
+          mode="background"
+          variant="app"
+          language={language}
+          className="fixed inset-0 z-[25]"
+        />
         <div className="relative z-10 max-w-md w-full bg-white rounded-2xl border border-[#E5DDD3] p-6 text-center space-y-3 shadow-sm">
           <ShieldAlert className="w-10 h-10 text-[#C23B2B] mx-auto" />
           <h1 className="text-lg font-bold text-[#0A2240]">
@@ -591,15 +498,16 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
   const displayCustomerName = translateCustomerName(invoice.customerName, language);
 
   return (
-    <div className="relative min-h-screen bg-[#F6F1EA] py-5 px-3 sm:px-4 overflow-x-hidden">
-      {/* Centered Animated First-Logo Watermark */}
-      <AnimatedLogoBackdrop
-        src={portalWatermark}
-        intensity="invoice"
+    <div className="relative min-h-screen bg-[#F6F1EA] py-5 px-3 sm:px-4 overflow-x-hidden print:bg-white print:p-0">
+      {/* Centered Animated Temple Stone-Brick & Narasimha Background */}
+      <TempleBrickIntroAnimation
+        mode="background"
+        variant="app"
+        language={language}
         className="no-print fixed inset-0 z-[25]"
       />
 
-      <div className="relative z-10 max-w-2xl mx-auto space-y-3.5">
+      <div className="relative z-10 max-w-2xl mx-auto space-y-3.5 print:max-w-none print:space-y-0">
         <div className="no-print flex flex-col gap-2.5 bg-white px-4 py-3 rounded-2xl border border-[#E5DDD3] shadow-sm">
           <div className="flex items-center justify-center sm:justify-start gap-2.5 w-full min-w-0">
             <img
@@ -607,6 +515,8 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
               alt={displayBizName}
               referrerPolicy="no-referrer"
               className="w-10 h-10 rounded-full object-cover bg-white p-0.5 border-[1.5px] border-[#DFBE7D] shadow-xs shrink-0"
+              loading="lazy"
+              decoding="async"
             />
             <div className="min-w-0 flex-1 text-left">
               <span className="block font-display text-[13px] sm:text-sm font-extrabold tracking-tight text-[#0A2240] leading-snug break-words">
@@ -775,7 +685,8 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
             )}
           </div>
         ) : (
-        <div className="print-only-container bg-white rounded-2xl border border-[#E5DDD3] shadow-sm overflow-hidden">
+        <>
+        <div className="no-print bg-white rounded-2xl border border-[#E5DDD3] shadow-sm overflow-hidden">
           <div className="bg-gradient-to-br from-[#0A2240] via-[#0F2D54] to-[#081A33] text-white p-5 sm:p-6 space-y-4">
             <div className="flex items-start gap-3.5">
               {portalLogo && (
@@ -784,6 +695,8 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
                   alt={displayBizName}
                   referrerPolicy="no-referrer"
                   className="w-16 h-16 sm:w-20 sm:h-20 rounded-full object-cover bg-white p-0.5 border-2 border-[#E6C068] shadow-[0_0_20px_rgba(230,192,104,0.38)] shrink-0"
+                  loading="eager"
+                  decoding="async"
                 />
               )}
               <div className="min-w-0 flex-1">
@@ -841,240 +754,266 @@ export const PublicInvoicePortal: React.FC<{ token: string }> = ({ token }) => {
           </div>
 
           <div className="relative p-5 sm:p-6">
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
-            >
-              <img
-                src={portalWatermark}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="w-64 h-64 sm:w-80 sm:h-80 bg-transparent object-contain opacity-[0.13] mix-blend-multiply select-none"
-              />
-            </div>
+            <InvoiceWatermarkOverlay
+              phone={invoice.businessPhone}
+              language={language}
+              variant="a4"
+            />
             <div className="relative z-10 space-y-5">
-            <div className="flex flex-wrap justify-between gap-4 pb-4 border-b border-[#E5DDD3]">
-              <div>
-                <div className="text-xs text-[#6D665E]">{tr(language, 'Customer', 'కస్టమర్')}</div>
-                <div className="text-sm font-bold text-[#0A2240] mt-0.5">{displayCustomerName}</div>
-                {invoice.customerPhoneMasked && (
-                  <div className="text-xs text-[#6D665E] font-mono">
-                    {tr(language, 'Phone:', 'ఫోన్:')} {invoice.customerPhoneMasked}
-                  </div>
-                )}
-                {invoice.customerAddress && <div className="text-xs text-[#6D665E]">{invoice.customerAddress}</div>}
-              </div>
-              <div className="text-right">
-                <div className="text-xs text-[#6D665E]">{tr(language, 'Live Status', 'ప్రస్తుత స్థితి')}</div>
-                <div
-                  className={`inline-flex items-center gap-1.5 mt-1 text-sm font-bold ${
-                    isDue ? 'text-[#9A4307]' : 'text-[#15803D]'
-                  }`}
-                >
-                  {isDue ? (
-                    <>
-                      <Clock className="w-4 h-4 text-amber-600" />
-                      <span>
-                        {tr(language, 'DUE', 'బాకీ')} {formatCurrency(invoice.pendingBalance || 0)}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 className="w-4 h-4 text-[#15803D]" />
-                      <span>{tr(language, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}</span>
-                    </>
+              <div className="flex flex-wrap justify-between gap-4 pb-4 border-b border-[#E5DDD3]">
+                <div>
+                  <div className="text-xs text-[#6D665E]">{tr(language, 'Customer', 'కస్టమర్')}</div>
+                  <div className="text-sm font-bold text-[#0A2240] mt-0.5">{displayCustomerName}</div>
+                  {invoice.customerPhoneMasked && (
+                    <div className="text-xs text-[#6D665E] font-mono">
+                      {tr(language, 'Phone:', 'ఫోన్:')} {invoice.customerPhoneMasked}
+                    </div>
                   )}
+                  {invoice.customerAddress && <div className="text-xs text-[#6D665E]">{invoice.customerAddress}</div>}
                 </div>
-                {invoice.paymentMethod && (
-                  <div className="text-xs text-[#6D665E]">
-                    {tr(language, 'Via', 'చెల్లింపు విధానం:')} {translatePaymentMethod(invoice.paymentMethod, language)}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Purchased Items with Images */}
-            <div>
-              <div className="text-xs font-semibold text-[#6D665E] mb-2">
-                {tr(language, 'Items in Bill', 'బిల్‌లోని వస్తువులు')} ({parsedItems.length})
-              </div>
-              <div className="rounded-xl border border-[#E5DDD3] divide-y divide-[#EFEAE2]">
-                {parsedItems.map((it, i) => {
-                  const thumb = it.img || resolveProductImage(null, it.n);
-                  const dispItemName = translateCartProductName(it.n, undefined, [], language);
-                  const dispVar = it.v ? translateVariantLabel(it.v, language) : '';
-                  return (
-                    <div key={i} className="p-3 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <img
-                          src={thumb}
-                          alt={dispItemName}
-                          referrerPolicy="no-referrer"
-                          onError={(e) => {
-                            const fallback = getDefaultProductImage(it.n);
-                            if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
-                          }}
-                          className="w-11 h-11 rounded-lg object-cover border border-[#E5DDD3] bg-[#FAF8F5] shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <div className="text-xs sm:text-sm font-semibold text-[#0A2240] truncate">
-                            {dispItemName}
-                            {dispVar ? <span className="text-[#6D665E] font-normal"> ({dispVar})</span> : null}
-                          </div>
-                          <div className="text-[11px] font-mono text-[#6D665E]">
-                            {it.q} × ₹{Number(it.p || 0).toFixed(2)}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="font-mono font-bold text-xs sm:text-sm text-[#0A2240] shrink-0">
-                        {formatCurrency(it.t)}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Conditional Scanner if Due > 0 else AMOUNT PAID */}
-            <div className="flex flex-wrap items-start justify-between gap-5 pt-4 border-t border-[#E5DDD3]">
-              <div className="flex-1 min-w-[240px]">
-                {isDue ? (
-                  <div className="p-4 rounded-xl border border-[#F0D9B5] bg-[#FDF3DF] space-y-3">
-                    <div className="flex items-center gap-3.5">
-                      {qrUrl && (
-                        <img
-                          src={qrUrl}
-                          alt={tr(language, 'UPI Payment Scanner', 'యూపీఐ చెల్లింపు స్కానర్')}
-                          className="w-24 h-24 object-contain bg-white rounded-lg p-1 border border-[#F0D9B5] shrink-0"
-                        />
-                      )}
-                      <div className="text-xs space-y-1">
-                        <div className="font-bold text-[#7C3405] text-sm">
-                          {tr(language, 'Due:', 'బాకీ:')} {formatCurrency(invoice.pendingBalance || 0)}
-                        </div>
-                        <div className="text-[#9A4307]">
-                          {tr(
-                            language,
-                            'Scan QR or tap PhonePe / UPI below to pay',
-                            'చెల్లించడానికి క్యూఆర్ స్కాన్ చేయండి లేదా కింది ఫోన్‌పే / యూపీఐ బటన్ నొక్కండి'
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {upiPayUri && (
-                      <div className="no-print flex flex-wrap gap-2">
-                        <a
-                          href={phonePeUri || upiPayUri}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#5F259F] text-white text-xs font-semibold hover:opacity-90"
-                        >
-                          <Smartphone className="w-3.5 h-3.5" />
-                          {tr(language, 'Pay with PhonePe', 'ఫోన్‌పే ద్వారా చెల్లించండి')}
-                        </a>
-                        <a
-                          href={upiPayUri}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#13325B]"
-                        >
-                          {tr(language, 'Pay via GPay / Any UPI', 'జీపే / ఇతర యూపీఐ ద్వారా చెల్లించండి')}
-                        </a>
-                        <button
-                          onClick={handleSharePaymentLink}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 bg-white text-[#7C3405] text-xs font-semibold hover:bg-amber-100"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          {tr(language, 'Share Payment Link', 'చెల్లింపు లింక్ షేర్ చేయండి')}
-                        </button>
-                      </div>
+                <div className="text-right">
+                  <div className="text-xs text-[#6D665E]">{tr(language, 'Live Status', 'ప్రస్తుత స్థితి')}</div>
+                  <div
+                    className={`inline-flex items-center gap-1.5 mt-1 text-sm font-bold ${
+                      isDue ? 'text-[#9A4307]' : 'text-[#15803D]'
+                    }`}
+                  >
+                    {isDue ? (
+                      <>
+                        <Clock className="w-4 h-4 text-amber-600" />
+                        <span>
+                          {tr(language, 'DUE', 'బాకీ')} {formatCurrency(invoice.pendingBalance || 0)}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-[#15803D]" />
+                        <span>{tr(language, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}</span>
+                      </>
                     )}
                   </div>
-                ) : (
-                  <div className="flex items-center gap-3 p-4 rounded-xl border border-[#C5E8D1] bg-[#E7F6EC]">
-                    <CheckCircle2 className="w-9 h-9 text-[#15803D] shrink-0" />
-                    <div>
-                      <div className="text-base font-bold text-emerald-800">
-                        {tr(language, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}
+                  {invoice.paymentMethod && (
+                    <div className="text-xs text-[#6D665E]">
+                      {tr(language, 'Via', 'చెల్లింపు విధానం:')} {translatePaymentMethod(invoice.paymentMethod, language)}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Purchased Items with Images */}
+              <div>
+                <div className="text-xs font-semibold text-[#6D665E] mb-2">
+                  {tr(language, 'Items in Bill', 'బిల్‌లోని వస్తువులు')} ({parsedItems.length})
+                </div>
+                <div className="rounded-xl border border-[#E5DDD3] divide-y divide-[#EFEAE2]">
+                  {parsedItems.map((it, i) => {
+                    const thumb = it.img || resolveProductImage(null, it.n);
+                    const dispItemName = translateCartProductName(it.n, undefined, [], language);
+                    const dispVar = it.v ? translateVariantLabel(it.v, language) : '';
+                    return (
+                      <div key={i} className="p-3 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <img
+                            src={thumb}
+                            alt={dispItemName}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            decoding="async"
+                            onError={(e) => {
+                              const fallback = getDefaultProductImage(it.n);
+                              if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
+                            }}
+                            className="w-11 h-11 rounded-lg object-cover border border-[#E5DDD3] bg-[#FAF8F5] shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs sm:text-sm font-semibold text-[#0A2240] truncate">
+                              {dispItemName}
+                              {dispVar ? <span className="text-[#6D665E] font-normal"> ({dispVar})</span> : null}
+                            </div>
+                            <div className="text-[11px] font-mono text-[#6D665E]">
+                              {it.q} × ₹{Number(it.p || 0).toFixed(2)}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="font-mono font-bold text-xs sm:text-sm text-[#0A2240] shrink-0">
+                          {formatCurrency(it.t)}
+                        </div>
                       </div>
-                      <div className="text-xs font-mono text-[#15803D]">
-                        {tr(language, 'Paid', 'చెల్లించినది')} {formatCurrency(invoice.amountPaid || invoice.grandTotal)} ·{' '}
-                        {invoice.paymentMethod
-                          ? translatePaymentMethod(invoice.paymentMethod, language)
-                          : tr(language, 'Settled', 'పూర్తయింది')}
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Conditional Scanner if Due > 0 else AMOUNT PAID */}
+              <div className="flex flex-wrap items-start justify-between gap-5 pt-4 border-t border-[#E5DDD3]">
+                <div className="flex-1 min-w-[240px]">
+                  {isDue ? (
+                    <div className="p-4 rounded-xl border border-[#F0D9B5] bg-[#FDF3DF] space-y-3">
+                      <div className="flex items-center gap-3.5">
+                        {qrUrl && (
+                          <img
+                            src={qrUrl}
+                            alt={tr(language, 'UPI Payment Scanner', 'యూపీఐ చెల్లింపు స్కానర్')}
+                            className="w-24 h-24 object-contain bg-white rounded-lg p-1 border border-[#F0D9B5] shrink-0"
+                            loading="lazy"
+                            decoding="async"
+                          />
+                        )}
+                        <div className="text-xs space-y-1">
+                          <div className="font-bold text-[#7C3405] text-sm">
+                            {tr(language, 'Due:', 'బాకీ:')} {formatCurrency(invoice.pendingBalance || 0)}
+                          </div>
+                          <div className="text-[#9A4307]">
+                            {tr(
+                              language,
+                              'Scan QR or tap PhonePe / UPI below to pay',
+                              'చెల్లించడానికి క్యూఆర్ స్కాన్ చేయండి లేదా కింది ఫోన్‌పే / యూపీఐ బటన్ నొక్కండి'
+                            )}
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[#15803D] mt-0.5">
-                        {tr(language, 'No pending balance due on this bill', 'ఈ బిల్‌పై ఎలాంటి బాకీ లేదు')}
+
+                      {upiPayUri && (
+                        <div className="no-print flex flex-wrap gap-2">
+                          <a
+                            href={phonePeUri || upiPayUri}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#5F259F] text-white text-xs font-semibold hover:opacity-90"
+                          >
+                            <Smartphone className="w-3.5 h-3.5" />
+                            {tr(language, 'Pay with PhonePe', 'ఫోన్‌పే ద్వారా చెల్లించండి')}
+                          </a>
+                          <a
+                            href={upiPayUri}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0A2240] text-white text-xs font-semibold hover:bg-[#13325B]"
+                          >
+                            {tr(language, 'Pay via GPay / Any UPI', 'జీపే / ఇతర యూపీఐ ద్వారా చెల్లించండి')}
+                          </a>
+                          <button
+                            type="button"
+                            onClick={handleSharePaymentLink}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 bg-white text-[#7C3405] text-xs font-semibold hover:bg-amber-100"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                            {tr(language, 'Share Payment Link', 'చెల్లింపు లింక్ షేర్ చేయండి')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-3 p-4 rounded-xl border border-[#C5E8D1] bg-[#E7F6EC]">
+                      <CheckCircle2 className="w-9 h-9 text-[#15803D] shrink-0" />
+                      <div>
+                        <div className="text-base font-bold text-emerald-800">
+                          {tr(language, 'AMOUNT PAID', 'పూర్తిగా చెల్లించబడింది')}
+                        </div>
+                        <div className="text-xs font-mono text-[#15803D]">
+                          {tr(language, 'Paid', 'చెల్లించినది')} {formatCurrency(invoice.amountPaid || invoice.grandTotal)} ·{' '}
+                          {invoice.paymentMethod
+                            ? translatePaymentMethod(invoice.paymentMethod, language)
+                            : tr(language, 'Settled', 'పూర్తయింది')}
+                        </div>
+                        <div className="text-[11px] text-[#15803D] mt-0.5">
+                          {tr(language, 'No pending balance due on this bill', 'ఈ బిల్‌పై ఎలాంటి బాకీ లేదు')}
+                        </div>
                       </div>
                     </div>
+                  )}
+                </div>
+
+                <div className="w-full sm:w-64 ml-auto space-y-2 text-xs font-mono">
+                  <div className="flex justify-between text-[#6D665E]">
+                    <span className="font-sans">{tr(language, 'Subtotal', 'మొత్తం')}</span>
+                    <span>{formatCurrency(invoice.subtotal || invoice.grandTotal)}</span>
                   </div>
-                )}
+                  {(invoice.discountAmount || 0) > 0 && (
+                    <div className="flex justify-between text-[#15803D]">
+                      <span className="font-sans">{tr(language, 'Discount', 'తగ్గింపు')}</span>
+                      <span>-{formatCurrency(invoice.discountAmount || 0)}</span>
+                    </div>
+                  )}
+                  {(invoice.labourCharge || 0) > 0 && (
+                    <div className="flex justify-between text-[#2D3138]">
+                      <span className="font-sans">
+                        {(invoice.labourRatePerPiece || 0) > 0
+                          ? tr(
+                              language,
+                              `Labour Charges (₹${Number(invoice.labourRatePerPiece).toFixed(2)}/pc)`,
+                              `లేబర్ ఛార్జీలు (₹${Number(invoice.labourRatePerPiece).toFixed(2)}/పీస్)`
+                            )
+                          : tr(language, 'Labour Charges', 'లేబర్ ఛార్జీలు')}
+                      </span>
+                      <span>+{formatCurrency(invoice.labourCharge || 0)}</span>
+                    </div>
+                  )}
+                  {(invoice.autoCharge || 0) > 0 && (
+                    <div className="flex justify-between text-[#2D3138]">
+                      <span className="font-sans">{tr(language, 'Auto Charges', 'ఆటో ఛార్జీలు')}</span>
+                      <span>+{formatCurrency(invoice.autoCharge || 0)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-base font-bold text-[#0A2240] pt-2 border-t border-[#E5DDD3]">
+                    <span className="font-sans">{tr(language, 'Grand Total', 'తుది మొత్తం')}</span>
+                    <span>{formatCurrency(invoice.grandTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-[#15803D] font-semibold">
+                    <span className="font-sans">{tr(language, 'Amount Paid', 'చెల్లించిన మొత్తం')}</span>
+                    <span>{formatCurrency(invoice.amountPaid || 0)}</span>
+                  </div>
+                  <div className={`flex justify-between font-semibold ${isDue ? 'text-[#C23B2B]' : 'text-[#6D665E]'}`}>
+                    <span className="font-sans">{tr(language, 'Pending Balance', 'బాకీ మొత్తం')}</span>
+                    <span>{formatCurrency(invoice.pendingBalance || 0)}</span>
+                  </div>
+                </div>
               </div>
 
-              <div className="w-full sm:w-64 ml-auto space-y-2 text-xs font-mono">
-                <div className="flex justify-between text-[#6D665E]">
-                  <span className="font-sans">{tr(language, 'Subtotal', 'మొత్తం')}</span>
-                  <span>{formatCurrency(invoice.subtotal || invoice.grandTotal)}</span>
+              {/* Scannable Code128 Bill Verification Barcode */}
+              {barcodeSvgUrl && (
+                <div className="pt-4 border-t border-[#E5DDD3] flex flex-col items-center gap-1">
+                  <img
+                    src={barcodeSvgUrl}
+                    alt={`${tr(language, 'Bill Verification Barcode', 'బిల్ ధృవీకరణ బార్‌కోడ్')} ${verificationCode}`}
+                    className="h-14 w-auto object-contain"
+                    loading="lazy"
+                    decoding="async"
+                  />
+                  <span className="text-[11px] text-[#6D665E]">
+                    {tr(language, 'Verify Code:', 'ధృవీకరణ కోడ్:')}{' '}
+                    <span className="font-mono font-semibold text-[#2D3138]">{verificationCode}</span> ·{' '}
+                    {tr(language, 'Scan at store to verify this bill', 'ఈ బిల్ నిర్ధారణకు షాప్ వద్ద స్కాన్ చేయండి')}
+                  </span>
+                  <span className="text-xs font-semibold text-[#0A2240] mt-1">
+                    {translateFooterMessage(undefined, language)}
+                  </span>
                 </div>
-                {(invoice.discountAmount || 0) > 0 && (
-                  <div className="flex justify-between text-[#15803D]">
-                    <span className="font-sans">{tr(language, 'Discount', 'తగ్గింపు')}</span>
-                    <span>-{formatCurrency(invoice.discountAmount || 0)}</span>
-                  </div>
-                )}
-                {(invoice.labourCharge || 0) > 0 && (
-                  <div className="flex justify-between text-[#2D3138]">
-                    <span className="font-sans">
-                      {(invoice.labourRatePerPiece || 0) > 0
-                        ? tr(
-                            language,
-                            `Labour Charges (₹${Number(invoice.labourRatePerPiece).toFixed(2)}/pc)`,
-                            `లేబర్ ఛార్జీలు (₹${Number(invoice.labourRatePerPiece).toFixed(2)}/పీస్)`
-                          )
-                        : tr(language, 'Labour Charges', 'లేబర్ ఛార్జీలు')}
-                    </span>
-                    <span>+{formatCurrency(invoice.labourCharge || 0)}</span>
-                  </div>
-                )}
-                {(invoice.autoCharge || 0) > 0 && (
-                  <div className="flex justify-between text-[#2D3138]">
-                    <span className="font-sans">{tr(language, 'Auto Charges', 'ఆటో ఛార్జీలు')}</span>
-                    <span>+{formatCurrency(invoice.autoCharge || 0)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between text-base font-bold text-[#0A2240] pt-2 border-t border-[#E5DDD3]">
-                  <span className="font-sans">{tr(language, 'Grand Total', 'తుది మొత్తం')}</span>
-                  <span>{formatCurrency(invoice.grandTotal)}</span>
-                </div>
-                <div className="flex justify-between text-[#15803D] font-semibold">
-                  <span className="font-sans">{tr(language, 'Amount Paid', 'చెల్లించిన మొత్తం')}</span>
-                  <span>{formatCurrency(invoice.amountPaid || 0)}</span>
-                </div>
-                <div className={`flex justify-between font-semibold ${isDue ? 'text-[#C23B2B]' : 'text-[#6D665E]'}`}>
-                  <span className="font-sans">{tr(language, 'Pending Balance', 'బాకీ మొత్తం')}</span>
-                  <span>{formatCurrency(invoice.pendingBalance || 0)}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Scannable Code128 Bill Verification Barcode */}
-            {barcodeSvgUrl && (
-              <div className="pt-4 border-t border-[#E5DDD3] flex flex-col items-center gap-1">
-                <img
-                  src={barcodeSvgUrl}
-                  alt={`${tr(language, 'Bill Verification Barcode', 'బిల్ ధృవీకరణ బార్‌కోడ్')} ${verificationCode}`}
-                  className="h-14 w-auto object-contain"
-                />
-                <span className="text-[11px] text-[#6D665E]">
-                  {tr(language, 'Verify Code:', 'ధృవీకరణ కోడ్:')}{' '}
-                  <span className="font-mono font-semibold text-[#2D3138]">{verificationCode}</span> ·{' '}
-                  {tr(language, 'Scan at store to verify this bill', 'ఈ బిల్ నిర్ధారణకు షాప్ వద్ద స్కాన్ చేయండి')}
-                </span>
-              </div>
-            )}
+              )}
             </div>
           </div>
         </div>
+
+        {/* Print-only Geometric A4 Design — shown ONLY when customer prints */}
+        {pseudoBillData && (
+          <A4GeometricPrintSheet
+            bill={pseudoBillData.pseudoBill}
+            items={pseudoBillData.pseudoItems}
+            business={pseudoBillData.pseudoBiz}
+            settings={{
+              id: invoice.businessId,
+              businessId: invoice.businessId,
+              ownerUid: invoice.ownerUid,
+              authorizedUids: [],
+              paperWidth: '80mm',
+              fontSize: 'md',
+              showLogo: true,
+              showQrCode: true,
+            }}
+            qrDataUrl={qrUrl}
+            language={language}
+          />
+        )}
+        </>
         )}
 
-        <footer className="text-center text-xs text-[#6D665E] pt-1 pb-3">
+        <footer className="no-print text-center text-xs text-[#6D665E] pt-1 pb-3">
           <span>{getCopyrightNoticeLocalized(invoice.businessName, language)}</span>
         </footer>
       </div>

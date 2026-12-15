@@ -67,6 +67,8 @@ export const AnimatedLogoBackdrop: React.FC<AnimatedLogoBackdropProps> = ({
               alt=""
               referrerPolicy="no-referrer"
               className="w-full h-full object-contain rounded-full p-1.5 mix-blend-multiply dark:mix-blend-normal"
+              loading="lazy"
+              decoding="async"
             />
             {/* Periodic Golden Light Sheen Gliding Over Logo */}
             <div
@@ -118,6 +120,8 @@ export const AnimatedLogoEmblem: React.FC<AnimatedLogoEmblemProps> = ({
           alt={alt}
           referrerPolicy="no-referrer"
           className="w-full h-full object-contain rounded-full"
+          loading="lazy"
+          decoding="async"
         />
         <div
           aria-hidden="true"

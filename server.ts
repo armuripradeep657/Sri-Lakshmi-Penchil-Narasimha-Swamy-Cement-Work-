@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -68,6 +69,8 @@ function recordServerSecurityAlert(
   const safeSummary = String(summary || 'Suspicious activity blocked.')
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[redacted-email]')
     .replace(/\b(?:\+?91[\s-]?)?[6-9]\d{9}\b/g, '[redacted-phone]')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[redacted-ip]')
+    .replace(/\b(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}\b/gi, '[redacted-ip]')
     .slice(0, 260);
 
   const alert: ServerSecurityAlert = {
@@ -90,11 +93,11 @@ function recordServerSecurityAlert(
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
-// Hide server implementation fingerprint & trust reverse proxy headers
+// Hide server implementation fingerprint, origin IP leak headers, & trust reverse proxy
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
 
-// Enforce HTTPS on non-local proxied hosts so all web & customer bill links run over TLS
+// Enforce HTTPS on all non-local proxied hosts so web, API, and customer bill links always run over TLS
 app.use((req: Request, res: Response, next: NextFunction) => {
   const rawProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
@@ -108,20 +111,27 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     hostname.startsWith('192.168.') ||
     hostname.endsWith('.local');
 
-  if (rawProto === 'http' && !isLocalHost && req.method === 'GET') {
-    return res.redirect(301, `https://${host}${req.originalUrl || '/'}`);
+  if (rawProto === 'http' && !isLocalHost && /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(host)) {
+    const status = req.method === 'GET' || req.method === 'HEAD' ? 301 : 308;
+    return res.redirect(status, `https://${host}${req.originalUrl || '/'}`);
   }
   return next();
 });
 
-// Global security headers (iframe-compatible; enforces HTTPS and protects personal details)
+// Global security & origin-privacy headers (iframe-compatible; enforces SSL/HSTS and hides server/IP fingerprints)
 app.use((req: Request, res: Response, next: NextFunction) => {
+  res.removeHeader('X-Powered-By');
+  res.removeHeader('Server');
+  res.removeHeader('Via');
+  res.removeHeader('X-Upstream-Addr');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=(), usb=()');
   res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
   res.setHeader('Content-Security-Policy', 'upgrade-insecure-requests');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  res.setHeader('X-DNS-Prefetch-Control', 'on');
   if (req.path.startsWith('/api')) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     res.setHeader('Pragma', 'no-cache');
@@ -133,6 +143,53 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Cache-Control', 'no-cache, must-revalidate');
   }
   next();
+});
+
+// Zero-dependency Brotli / Gzip response compression for fast JSON, HTML, JS, CSS, and SVG delivery
+const COMPRESSIBLE_MIME = /^(?:text\/|application\/(?:json|javascript|xml|manifest\+json)|image\/svg\+xml)/i;
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const acceptEncoding = String(req.headers['accept-encoding'] || '').toLowerCase();
+  const useBrotli = acceptEncoding.includes('br');
+  const useGzip = !useBrotli && acceptEncoding.includes('gzip');
+  if (!useBrotli && !useGzip) return next();
+
+  const origSend = res.send.bind(res);
+  res.send = ((body?: unknown) => {
+    if (res.headersSent || res.getHeader('Content-Encoding') || req.method === 'HEAD') {
+      return origSend(body as never);
+    }
+    const contentType = String(res.getHeader('Content-Type') || '');
+    const buf =
+      Buffer.isBuffer(body)
+        ? body
+        : typeof body === 'string'
+          ? Buffer.from(body, 'utf8')
+          : null;
+
+    if (!buf || buf.length < 1024 || (contentType && !COMPRESSIBLE_MIME.test(contentType))) {
+      return origSend(body as never);
+    }
+
+    try {
+      const compressed = useBrotli
+        ? zlib.brotliCompressSync(buf, {
+            params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+          })
+        : zlib.gzipSync(buf, { level: 6 });
+
+      if (compressed.length < buf.length) {
+        res.setHeader('Content-Encoding', useBrotli ? 'br' : 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Content-Length', String(compressed.length));
+        return origSend(compressed as never);
+      }
+    } catch {
+      // Fallback safely to uncompressed body
+    }
+    return origSend(body as never);
+  }) as Response['send'];
+
+  return next();
 });
 
 app.use(express.json({ limit: '15mb' }));
@@ -178,6 +235,12 @@ const bucketCleanupTimer = setInterval(() => {
 }, 60_000);
 bucketCleanupTimer.unref();
 
+const EPHEMERAL_IP_HMAC_KEY = crypto.randomBytes(32);
+
+function hashClientIp(rawIp: string): string {
+  return crypto.createHmac('sha256', EPHEMERAL_IP_HMAC_KEY).update(rawIp).digest('hex').slice(0, 16);
+}
+
 function extractRateKey(req: Request): string {
   const authHeader = req.headers.authorization || '';
   if (authHeader.startsWith('Bearer ')) {
@@ -190,13 +253,13 @@ function extractRateKey(req: Request): string {
           return `uid:${payload.sub}`;
         }
       } catch {
-        // fall through to IP key
+        // fall through to hashed IP key
       }
     }
   }
   const clientHint = String(req.headers['x-client-session'] || '').slice(0, 48);
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  return clientHint ? `ip:${ip}:${clientHint}` : `ip:${ip}`;
+  const ipHash = hashClientIp(req.ip || req.socket.remoteAddress || 'unknown');
+  return clientHint ? `ip:${ipHash}:${clientHint}` : `ip:${ipHash}`;
 }
 
 function createRateLimiter(maxPerMinute: number, scope: string) {
@@ -1756,17 +1819,46 @@ async function startServer() {
   } else {
     const distPath = path.resolve(__dirname, 'dist');
     const distIndexPath = path.join(distPath, 'index.html');
-    app.use(express.static(distPath, { index: false }));
+    let cachedIndexHtml: string | null = null;
+    try {
+      cachedIndexHtml = fs.readFileSync(distIndexPath, 'utf8');
+    } catch {
+      cachedIndexHtml = null;
+    }
+
+    app.use(
+      express.static(distPath, {
+        index: false,
+        etag: true,
+        lastModified: true,
+        setHeaders: (res, filePath) => {
+          const norm = filePath.replace(/\\/g, '/');
+          if (norm.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (/\.(?:png|jpg|jpeg|webp|svg|ico|woff2?)$/i.test(norm)) {
+            res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+          } else if (norm.endsWith('/index.html') || norm.endsWith('/sw.js') || norm.endsWith('/manifest.webmanifest')) {
+            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (req: Request, res: Response) => {
       try {
-        const rawHtml = fs.readFileSync(distIndexPath, 'utf8');
+        const rawHtml = cachedIndexHtml ?? fs.readFileSync(distIndexPath, 'utf8');
         const withOg = injectAbsoluteAppPhotoMeta(rawHtml, req);
-        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).send(withOg);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' }).send(withOg);
       } catch {
         res.sendFile(distIndexPath);
       }
     });
   }
+
+  // Final error handler: never leak stack traces, internal hostnames, or origin IP details
+  app.use((_err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    res.status(500).json({ error: 'Internal server error.' });
+  });
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server listening on port ${PORT}`);

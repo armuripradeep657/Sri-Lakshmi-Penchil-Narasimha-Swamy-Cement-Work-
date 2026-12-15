@@ -29,7 +29,8 @@ import {
   subscribeSecurityWarnings,
 } from '../lib/securityGuard';
 import { resolveBusinessLogoUrl } from '../lib/seedData';
-import { AnimatedLogoBackdrop, AnimatedLogoEmblem } from '../components/AnimatedLogoBackdrop';
+import { AnimatedLogoEmblem } from '../components/AnimatedLogoBackdrop';
+import { TempleBrickIntroAnimation } from '../components/TempleBrickIntroAnimation';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { LegalFooterLinks } from '../components/LegalModals';
 import { tr, translateBusinessName, translatePersonName } from '../lib/i18n';
@@ -54,13 +55,6 @@ const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' })
     />
   </svg>
 );
-
-const AMBIENT_ORBS: Array<{ left: string; top: string; size: number; delay: number }> = [
-  { left: '15%', top: '21%', size: 6, delay: 0.1 },
-  { left: '84%', top: '19%', size: 7, delay: 0.4 },
-  { left: '13%', top: '44%', size: 5, delay: 0.8 },
-  { left: '87%', top: '42%', size: 5, delay: 0.3 },
-];
 
 const KEYPAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
@@ -359,31 +353,18 @@ export const LoginPage: React.FC = () => {
   const displayError = formError || authError;
 
   return (
-    <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-center bg-[radial-gradient(circle_at_50%_30%,#FFFDF7_0%,#F6EEDB_52%,#EAE0C7_100%)] dark:bg-[radial-gradient(circle_at_50%_30%,#241A0D_0%,#171007_55%,#0F0A04_100%)] text-[#3B260F] dark:text-[#FFF4DC] select-none">
-      {/* Sunburst Rays, Subtle Animated Background Video & Floating Golden Dots */}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-        <div className="absolute inset-0 slp-sunburst-rays" />
-        <AnimatedLogoBackdrop
-          src={resolveBusinessLogoUrl(undefined, language)}
-          intensity="login"
-          className="absolute inset-0"
-        />
-        <div className="absolute top-[22%] left-1/2 -translate-x-1/2 -translate-y-1/2 w-[300px] h-[300px] sm:w-[380px] sm:h-[380px] rounded-full bg-[radial-gradient(circle,rgba(244,205,112,0.36)_0%,rgba(232,188,88,0.1)_55%,transparent_76%)] dark:bg-[radial-gradient(circle,rgba(245,193,92,0.22)_0%,rgba(217,154,46,0.06)_55%,transparent_76%)]" />
-        {AMBIENT_ORBS.map((orb, idx) => (
-          <motion.span
-            key={idx}
-            animate={{ opacity: [0.3, 0.85, 0.3], y: [0, -6, 0] }}
-            transition={{ duration: 3.4 + idx * 0.4, delay: orb.delay, repeat: Infinity, ease: 'easeInOut' }}
-            className="absolute rounded-full bg-[#D9A136]/80 dark:bg-[#F5C15C]/70"
-            style={{
-              left: orb.left,
-              top: orb.top,
-              width: `${orb.size}px`,
-              height: `${orb.size}px`,
-            }}
-          />
-        ))}
-      </div>
+    <div className="relative h-[100dvh] w-full overflow-hidden flex flex-col items-center justify-center bg-[#EFE8D8] dark:bg-[#19120A] text-[#3B260F] dark:text-[#FFF4DC] select-none">
+      {/* Living Temple Stone-Brick & Lord Narasimha Swamy Background Animation (Login & MPIN) */}
+      <TempleBrickIntroAnimation
+        mode="background"
+        language={language}
+        className="absolute inset-0"
+      />
+      {/* Measured Contrast Veil for Crisp Legibility Over Animated Parchment Scene */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_50%_54%,rgba(255,253,248,0.42)_0%,rgba(239,232,216,0.18)_62%,rgba(228,217,194,0.34)_100%)] dark:bg-[radial-gradient(circle_at_50%_54%,rgba(25,18,10,0.46)_0%,rgba(20,14,8,0.28)_62%,rgba(12,8,4,0.52)_100%)]"
+      />
 
       {/* Main Responsive Viewport Shell — Fits 100dvh With Zero Scroll */}
       <motion.main
@@ -603,7 +584,7 @@ export const LoginPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Tactile 3x4 Custom Numeric Keypad (Exact Match to Video) */}
+              {/* Tactile 3x4 Frosted Numeric Keypad Over Live Animation */}
               <div className="mt-3.5 w-full max-w-[340px] grid grid-cols-3 gap-2.5 sm:gap-3">
                 {KEYPAD_DIGITS.map((digit) => (
                   <button
@@ -611,7 +592,7 @@ export const LoginPage: React.FC = () => {
                     type="button"
                     disabled={verifyingPin || activeMpinProfile.lockedUntilGoogle}
                     onClick={() => handleKeypadDigit(digit)}
-                    className="h-[50px] sm:h-[56px] rounded-2xl bg-[#FFFDF8]/92 dark:bg-[#271C0F]/92 border border-[#E7DBC5] dark:border-[#44321B] shadow-[0_2px_8px_rgba(92,61,24,0.06)] hover:bg-white dark:hover:bg-[#322413] active:scale-95 active:bg-[#F6EBD4] dark:active:bg-[#3C2B16] transition-all flex items-center justify-center text-[21px] sm:text-2xl font-semibold tabular-nums text-[#36220D] dark:text-[#FFF3D8] disabled:opacity-50"
+                    className="h-[50px] sm:h-[56px] rounded-2xl bg-[#FFFDF8]/80 dark:bg-[#24190D]/80 backdrop-blur-md border border-[#E7DBC5]/90 dark:border-[#4A361E]/90 shadow-[0_2px_10px_rgba(92,61,24,0.08)] hover:bg-white/95 dark:hover:bg-[#322413]/95 active:scale-95 active:bg-[#F6EBD4] dark:active:bg-[#3C2B16] transition-all flex items-center justify-center text-[21px] sm:text-2xl font-semibold tabular-nums text-[#36220D] dark:text-[#FFF3D8] disabled:opacity-50"
                   >
                     {digit}
                   </button>
@@ -622,10 +603,10 @@ export const LoginPage: React.FC = () => {
                   type="button"
                   disabled={verifyingPin || pin.length === 0}
                   onClick={handleKeypadClear}
-                  className={`h-[50px] sm:h-[56px] rounded-2xl border shadow-[0_2px_8px_rgba(92,61,24,0.04)] active:scale-95 transition-all flex items-center justify-center text-sm font-semibold ${
+                  className={`h-[50px] sm:h-[56px] rounded-2xl backdrop-blur-md border shadow-[0_2px_10px_rgba(92,61,24,0.06)] active:scale-95 transition-all flex items-center justify-center text-sm font-semibold ${
                     pin.length > 0
-                      ? 'bg-[#FFFDF8]/92 dark:bg-[#271C0F]/92 border-[#E7DBC5] dark:border-[#44321B] text-[#5C3F1A] dark:text-[#F4D58D] hover:bg-white'
-                      : 'bg-[#FAF3E4]/65 dark:bg-[#1E150B]/65 border-[#EBE1CD] dark:border-[#362714] text-[#B8A78D] dark:text-[#6B5A42]'
+                      ? 'bg-[#FFFDF8]/80 dark:bg-[#24190D]/80 border-[#E7DBC5]/90 dark:border-[#4A361E]/90 text-[#5C3F1A] dark:text-[#F4D58D] hover:bg-white/95'
+                      : 'bg-[#FAF3E4]/60 dark:bg-[#1E150B]/60 border-[#EBE1CD]/80 dark:border-[#362714]/80 text-[#9B8A72] dark:text-[#78654B]'
                   }`}
                 >
                   {tr(language, 'Clear', 'క్లియర్')}
@@ -635,7 +616,7 @@ export const LoginPage: React.FC = () => {
                   type="button"
                   disabled={verifyingPin || activeMpinProfile.lockedUntilGoogle}
                   onClick={() => handleKeypadDigit('0')}
-                  className="h-[50px] sm:h-[56px] rounded-2xl bg-[#FFFDF8]/92 dark:bg-[#271C0F]/92 border border-[#E7DBC5] dark:border-[#44321B] shadow-[0_2px_8px_rgba(92,61,24,0.06)] hover:bg-white dark:hover:bg-[#322413] active:scale-95 active:bg-[#F6EBD4] dark:active:bg-[#3C2B16] transition-all flex items-center justify-center text-[21px] sm:text-2xl font-semibold tabular-nums text-[#36220D] dark:text-[#FFF3D8] disabled:opacity-50"
+                  className="h-[50px] sm:h-[56px] rounded-2xl bg-[#FFFDF8]/80 dark:bg-[#24190D]/80 backdrop-blur-md border border-[#E7DBC5]/90 dark:border-[#4A361E]/90 shadow-[0_2px_10px_rgba(92,61,24,0.08)] hover:bg-white/95 dark:hover:bg-[#322413]/95 active:scale-95 active:bg-[#F6EBD4] dark:active:bg-[#3C2B16] transition-all flex items-center justify-center text-[21px] sm:text-2xl font-semibold tabular-nums text-[#36220D] dark:text-[#FFF3D8] disabled:opacity-50"
                 >
                   0
                 </button>
@@ -645,10 +626,10 @@ export const LoginPage: React.FC = () => {
                   disabled={verifyingPin || pin.length === 0}
                   onClick={handleKeypadBackspace}
                   aria-label={tr(language, 'Delete digit', 'అంకె తొలగించు')}
-                  className={`h-[50px] sm:h-[56px] rounded-2xl border shadow-[0_2px_8px_rgba(92,61,24,0.04)] active:scale-95 transition-all flex items-center justify-center ${
+                  className={`h-[50px] sm:h-[56px] rounded-2xl backdrop-blur-md border shadow-[0_2px_10px_rgba(92,61,24,0.06)] active:scale-95 transition-all flex items-center justify-center ${
                     pin.length > 0
-                      ? 'bg-[#FFFDF8]/92 dark:bg-[#271C0F]/92 border-[#E7DBC5] dark:border-[#44321B] text-[#5C3F1A] dark:text-[#F4D58D] hover:bg-white'
-                      : 'bg-[#FAF3E4]/65 dark:bg-[#1E150B]/65 border-[#EBE1CD] dark:border-[#362714] text-[#B8A78D] dark:text-[#6B5A42]'
+                      ? 'bg-[#FFFDF8]/80 dark:bg-[#24190D]/80 border-[#E7DBC5]/90 dark:border-[#4A361E]/90 text-[#5C3F1A] dark:text-[#F4D58D] hover:bg-white/95'
+                      : 'bg-[#FAF3E4]/60 dark:bg-[#1E150B]/60 border-[#EBE1CD]/80 dark:border-[#362714]/80 text-[#9B8A72] dark:text-[#78654B]'
                   }`}
                 >
                   <Delete className="w-5 h-5" />

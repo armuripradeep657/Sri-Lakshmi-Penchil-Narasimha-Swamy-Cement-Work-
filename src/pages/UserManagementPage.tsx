@@ -284,6 +284,8 @@ export const UserManagementPage: React.FC = () => {
                               src={req.proposedPhotoDataUrl}
                               alt={req.requesterName}
                               className="w-10 h-10 rounded-lg object-cover border border-[#E5DDD3] shrink-0"
+                              loading="lazy"
+                              decoding="async"
                             />
                           )}
                           <ul className="space-y-0.5">
@@ -662,6 +664,8 @@ export const UserManagementPage: React.FC = () => {
                           src={u.photoDataUrl}
                           alt={translatePersonName(u.displayName, language)}
                           className="w-9 h-9 rounded-full object-cover border border-[#DFD7CC] shrink-0"
+                          loading="lazy"
+                          decoding="async"
                         />
                       ) : (
                         <div className="w-9 h-9 rounded-full bg-[#0A2240] text-white text-xs font-bold flex items-center justify-center shrink-0">

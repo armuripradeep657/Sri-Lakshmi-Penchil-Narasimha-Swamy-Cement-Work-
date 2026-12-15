@@ -117,6 +117,8 @@ export const PWAInstallPopup: React.FC = () => {
                     alt={brandName}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-contain"
+                    loading="lazy"
+                    decoding="async"
                   />
                 </div>
 
