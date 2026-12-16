@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { animate, AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -216,6 +216,78 @@ function buildCartItemKeys(items: CartItemInput[]): string[] {
   });
 }
 
+interface BouncingGrandTotalProps {
+  value: number;
+  bounceNonce: number;
+  origin?: 'left' | 'right';
+  className?: string;
+  highlightClassName?: string;
+}
+
+const BouncingGrandTotal: React.FC<BouncingGrandTotalProps> = ({
+  value,
+  bounceNonce,
+  origin = 'right',
+  className = '',
+  highlightClassName = '',
+}) => {
+  const prefersReducedMotion = useReducedMotion();
+  const containerRef = useRef<HTMLSpanElement | null>(null);
+  const lastBounceRef = useRef(bounceNonce);
+  const [highlighted, setHighlighted] = useState(false);
+
+  useEffect(() => {
+    if (bounceNonce === 0 || bounceNonce === lastBounceRef.current) {
+      lastBounceRef.current = bounceNonce;
+      return;
+    }
+    lastBounceRef.current = bounceNonce;
+
+    if (prefersReducedMotion) return;
+
+    const el = containerRef.current;
+    let controls: { stop: () => void } | undefined;
+    if (el) {
+      controls = animate(
+        el,
+        {
+          scale: [1, 1.24, 0.92, 1.1, 0.98, 1],
+          y: [0, -5, 1.5, -2, 0.5, 0],
+        },
+        {
+          duration: 0.48,
+          times: [0, 0.26, 0.5, 0.72, 0.88, 1],
+          ease: 'easeOut',
+        }
+      );
+    }
+
+    let timer: number | undefined;
+    if (highlightClassName) {
+      setHighlighted(true);
+      timer = window.setTimeout(() => setHighlighted(false), 380);
+    }
+
+    return () => {
+      controls?.stop();
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+    };
+  }, [bounceNonce, prefersReducedMotion, highlightClassName]);
+
+  return (
+    <span
+      ref={containerRef}
+      className={`inline-block will-change-transform transition-colors duration-300 ${
+        origin === 'left' ? 'origin-left' : 'origin-right'
+      } ${highlighted ? highlightClassName : ''} ${className}`.trim()}
+    >
+      <AnimatedNumber value={value} format={(n) => formatCurrency(n)} />
+    </span>
+  );
+};
+
 interface NewBillingPageProps {
   quickAdd?: QuickAddBillPayload | null;
   onQuickAddConsumed?: () => void;
@@ -314,6 +386,7 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   });
   const [newlyAddedKeys, setNewlyAddedKeys] = useState<Set<string>>(() => new Set());
   const [badgeBounceNonce, setBadgeBounceNonce] = useState(0);
+  const [totalBounceNonce, setTotalBounceNonce] = useState(0);
 
   const currentDraftSnapshot = useMemo<PersistedBillingDraft>(
     () => ({
@@ -676,9 +749,13 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
   useEffect(() => {
     const prev = prevCartStatsRef.current;
     const isAdded = cart.length > prev.length || totalUnitsInCart > prev.units;
+    const cartUpdated = cart.length !== prev.length || totalUnitsInCart !== prev.units;
     prevCartStatsRef.current = { length: cart.length, units: totalUnitsInCart };
     if (isAdded) {
       setBadgeBounceNonce((n) => n + 1);
+    }
+    if (cartUpdated) {
+      setTotalBounceNonce((n) => n + 1);
     }
   }, [cart.length, totalUnitsInCart]);
 
@@ -1320,7 +1397,12 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                         {tr(language, 'pcs', 'పీసులు')}
                       </div>
                       <div className="text-xl font-extrabold font-mono tabular-nums text-white leading-tight">
-                        <AnimatedNumber value={totals.grandTotal} format={(n) => formatCurrency(n)} />
+                        <BouncingGrandTotal
+                          value={totals.grandTotal}
+                          bounceNonce={totalBounceNonce}
+                          origin="left"
+                          highlightClassName="text-[#FDE68A]"
+                        />
                       </div>
                     </div>
                   </div>
@@ -1354,7 +1436,13 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
               {tr(language, 'Select Products', 'ఉత్పత్తులు ఎంచుకోండి')}
             </button>
             <span className="text-xs font-mono font-bold text-[#0F4C5C]">
-              {totalUnitsInCart} {tr(language, 'pcs', 'పీసులు')} · {formatCurrency(totals.grandTotal)}
+              {totalUnitsInCart} {tr(language, 'pcs', 'పీసులు')} ·{' '}
+              <BouncingGrandTotal
+                value={totals.grandTotal}
+                bounceNonce={totalBounceNonce}
+                origin="right"
+                highlightClassName="text-[#15803D]"
+              />
             </span>
           </div>
 
@@ -2015,9 +2103,14 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                 <span className="tabular-nums">+{formatCurrency(totals.autoCharge)}</span>
               </div>
             )}
-            <div className="flex justify-between text-base font-bold text-[#0A2240] dark:text-white pt-2 border-t border-[#E5DDD3] dark:border-slate-800">
+            <div className="flex justify-between items-baseline text-base font-bold text-[#0A2240] dark:text-white pt-2 border-t border-[#E5DDD3] dark:border-slate-800">
               <span className="font-sans">{tr(language, 'Grand Total', 'మొత్తం బిల్')}</span>
-              <AnimatedNumber value={totals.grandTotal} format={(n) => formatCurrency(n)} />
+              <BouncingGrandTotal
+                value={totals.grandTotal}
+                bounceNonce={totalBounceNonce}
+                origin="right"
+                highlightClassName="text-[#0F766E] dark:text-[#5EEAD4]"
+              />
             </div>
             <div className="flex justify-between text-[#15803D] dark:text-emerald-400">
               <span className="font-sans">{tr(language, 'Paying Now', 'ఇప్పుడు చెల్లిస్తున్నది')}</span>
@@ -2140,7 +2233,12 @@ export const NewBillingPage: React.FC<NewBillingPageProps> = ({
                     {tr(language, 'pcs', 'పీసులు')}
                   </div>
                   <div className="text-xl font-extrabold font-mono tabular-nums text-white leading-tight">
-                    <AnimatedNumber value={totals.grandTotal} format={(n) => formatCurrency(n)} />
+                    <BouncingGrandTotal
+                      value={totals.grandTotal}
+                      bounceNonce={totalBounceNonce}
+                      origin="left"
+                      highlightClassName="text-[#FDE68A]"
+                    />
                   </div>
                 </div>
               </div>

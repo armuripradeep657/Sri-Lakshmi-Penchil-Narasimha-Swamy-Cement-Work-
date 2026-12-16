@@ -1271,19 +1271,33 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
     let syncedCount = 0;
 
     type SyncWriteOp =
-      | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown> }
-      | { type: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown> };
+      | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown>; critical?: boolean }
+      | { type: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown>; critical?: boolean };
 
     const commitSyncChunks = async (ops: SyncWriteOp[]) => {
-      const CHUNK_SIZE = 5;
+      const CHUNK_SIZE = 3;
       for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
         const chunk = ops.slice(i, i + CHUNK_SIZE);
-        const batch = writeBatch(db);
-        for (const op of chunk) {
-          if (op.type === 'set') batch.set(op.ref, op.data);
-          else batch.update(op.ref, op.data);
+        try {
+          const batch = writeBatch(db);
+          for (const op of chunk) {
+            if (op.type === 'set') batch.set(op.ref, op.data);
+            else batch.update(op.ref, op.data);
+          }
+          await batch.commit();
+        } catch {
+          for (const op of chunk) {
+            try {
+              if (op.type === 'set') await setDoc(op.ref, op.data);
+              else await updateDoc(op.ref, op.data);
+            } catch (singleErr) {
+              if (op.critical) {
+                throw singleErr;
+              }
+              console.warn('Non-critical offline sync op skipped:', op.ref.path, singleErr);
+            }
+          }
         }
-        await batch.commit();
       }
     };
 
@@ -1373,6 +1387,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               {
                 type: 'set',
                 ref: doc(db, 'bills', op.bill.id),
+                critical: true,
                 data: billPayload,
               },
               {
@@ -1678,14 +1693,27 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       submittedKeysRef.current.add(payload.idempotencyKey);
 
-      const effectiveUid = auth.currentUser?.uid || actorUser.uid;
-      const safeOwnerUid = (accessContext.ownerUid || effectiveUid).slice(0, 128);
-      const safeAuthorizedUids = (
-        accessContext.authorizedUids.length
-          ? accessContext.authorizedUids
-          : Array.from(new Set([safeOwnerUid, effectiveUid].filter(Boolean)))
+      const effectiveUid = (auth.currentUser?.uid || actorUser.uid || '').trim().slice(0, 128);
+      const safeOwnerUid = (accessContext.ownerUid || effectiveUid || 'owner').trim().slice(0, 128);
+      const cleanedAuthUids = Array.from(
+        new Set(
+          [
+            ...(Array.isArray(accessContext.authorizedUids) ? accessContext.authorizedUids : []),
+            safeOwnerUid,
+            effectiveUid,
+          ]
+            .filter((u): u is string => typeof u === 'string' && u.trim().length > 0)
+            .map((u) => u.trim().slice(0, 128))
+        )
       ).slice(0, 25);
-      const safeAuthorizedEmails = accessContext.authorizedEmails.slice(0, 25);
+      const safeAuthorizedUids = cleanedAuthUids.length ? cleanedAuthUids : [safeOwnerUid];
+      const safeAuthorizedEmails = Array.from(
+        new Set(
+          (Array.isArray(accessContext.authorizedEmails) ? accessContext.authorizedEmails : [])
+            .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+            .map((e) => e.trim().toLowerCase().slice(0, 160))
+        )
+      ).slice(0, 25);
       const isSafeDocId = (val?: string | null): val is string =>
         typeof val === 'string' && val.length >= 1 && val.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(val);
       const sanitizeSafeDocId = (val: string | undefined | null, prefix: string): string => {
@@ -1760,18 +1788,20 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const publicToken = generateSecureToken();
         const verificationBarcode = generateUniqueMixedBarcode();
         const invoiceId = generateSafeId('inv');
-        const creatorName = (userAccount.displayName || actorUser.email || 'Staff').slice(0, 120);
-        const safeCustomerName = (payload.customerName.trim() || 'Walk-in Customer').slice(0, 160);
+        const creatorName = (userAccount.displayName || actorUser.email || 'Staff').trim().slice(0, 120) || 'Staff';
+        const safeCustomerName = (payload.customerName || '').trim().slice(0, 160) || 'Walk-in Customer';
         const safeCustomerMobile = (payload.customerMobile || '').trim().slice(0, 30);
         const safeCustomerAddress = (payload.customerAddress || '').trim().slice(0, 400);
         const safeCustomerId = isSafeDocId(payload.customerId) ? payload.customerId : '';
+        const createdItemIds = payload.items.map(() => generateSafeId('bi'));
+        const createdPaymentId = calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid' ? generateSafeId('pay') : '';
 
         type BatchWriteOp =
           | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown>; critical?: boolean }
           | { type: 'update'; ref: ReturnType<typeof doc>; data: Record<string, unknown>; critical?: boolean };
 
         const commitOpsInChunks = async (ops: BatchWriteOp[], useOfflineSupport = true) => {
-          const CHUNK_SIZE = 4;
+          const CHUNK_SIZE = 3;
           for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
             const chunk = ops.slice(i, i + CHUNK_SIZE);
             try {
@@ -1807,18 +1837,29 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           }
         };
 
-        const buildPostBillOps = (billNo: string, offlineMode: boolean): BatchWriteOp[] => {
-          const safeBillNo = billNo.slice(0, 40);
+        const buildPostBillOps = (
+          billNo: string,
+          offlineMode: boolean,
+          bizSourceForPublic?: Business
+        ): BatchWriteOp[] => {
+          const safeBillNo = billNo.trim().slice(0, 40) || 'SLP-1';
           const ops: BatchWriteOp[] = [];
 
-          if (calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
-            const payId = generateSafeId('pay');
+          if (bizSourceForPublic) {
             ops.push({
               type: 'set',
-              ref: doc(db, 'payments', payId),
+              ref: doc(db, 'publicInvoices', publicToken),
+              data: buildPublicInvoicePayload(safeBillNo, bizSourceForPublic),
+            });
+          }
+
+          if (createdPaymentId && calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
+            ops.push({
+              type: 'set',
+              ref: doc(db, 'payments', createdPaymentId),
               critical: true,
               data: {
-                id: payId,
+                id: createdPaymentId,
                 businessId,
                 ownerUid: safeOwnerUid,
                 authorizedUids: safeAuthorizedUids,
@@ -1862,6 +1903,46 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             },
           });
 
+          if (safeCustomerId) {
+            const cachedCust = customers.find((c) => c.id === safeCustomerId);
+            if (cachedCust) {
+              ops.push({
+                type: 'update',
+                ref: doc(db, 'customers', safeCustomerId),
+                data: {
+                  totalPurchases: Math.round((Number(cachedCust.totalPurchases || 0) + calcData.grandTotal) * 100) / 100,
+                  outstandingBalance: Math.round((Number(cachedCust.outstandingBalance || 0) + calcData.pendingBalance) * 100) / 100,
+                  billCount: Math.max(0, Math.trunc(Number(cachedCust.billCount || 0))) + 1,
+                  lastPurchaseAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                },
+              });
+            }
+          } else if (safeCustomerName.toLowerCase() !== 'walk-in customer') {
+            const newCustId = generateSafeId('cust');
+            ops.push({
+              type: 'set',
+              ref: doc(db, 'customers', newCustId),
+              data: {
+                id: newCustId,
+                businessId,
+                ownerUid: safeOwnerUid,
+                authorizedUids: safeAuthorizedUids,
+                authorizedEmails: safeAuthorizedEmails,
+                name: safeCustomerName,
+                mobile: safeCustomerMobile,
+                email: '',
+                address: safeCustomerAddress,
+                totalPurchases: calcData.grandTotal,
+                outstandingBalance: calcData.pendingBalance,
+                billCount: 1,
+                lastPurchaseAt: serverTimestamp(),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              },
+            });
+          }
+
           const billNotif = buildBillNotifPayload(safeBillNo);
           ops.push({
             type: 'set',
@@ -1883,9 +1964,10 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           for (let i = 0; i < payload.items.length; i++) {
             const rawItem = payload.items[i];
             const calcItem = calcData.items[i];
-            const itemId = generateSafeId('bi');
+            const itemId = createdItemIds[i];
             const safeProductId = sanitizeSafeDocId(rawItem.productId, 'custom');
             const cleanVariantLabel = (rawItem.variantLabel || '').trim().slice(0, 80);
+            const cleanItemName = (rawItem.productName || '').trim().slice(0, 160) || 'Item';
             ops.push({
               type: 'set',
               ref: doc(db, 'billItems', itemId),
@@ -1899,7 +1981,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 authorizedEmails: safeAuthorizedEmails,
                 productId: safeProductId,
                 productCode: (rawItem.productCode || '').slice(0, 40),
-                productName: (rawItem.productName || 'Item').trim().slice(0, 160),
+                productName: cleanItemName,
                 variantLabel: cleanVariantLabel,
                 barcode: (rawItem.barcode || '').slice(0, 80),
                 imageUrl: rawItem.imageUrl && rawItem.imageUrl.length <= 2000 ? rawItem.imageUrl : '',
@@ -1957,7 +2039,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                   authorizedUids: safeAuthorizedUids,
                   authorizedEmails: safeAuthorizedEmails,
                   productId: cachedProd.id,
-                  productName: (rawItem.productName || cachedProd.name || 'Product').trim().slice(0, 160),
+                  productName: cleanItemName || (cachedProd.name || '').trim().slice(0, 160) || 'Product',
                   ...(cleanVariantLabel ? { variantLabel: cleanVariantLabel } : {}),
                   type: 'sale',
                   quantityChange: -calcItem.quantity,
@@ -2055,7 +2137,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             invoiceNumber: safeBillNo,
             verificationBarcode: verificationBarcode.slice(0, 64),
             issuedAtIso: new Date().toISOString(),
-            businessName: (bizSource.name || 'SLP Cement Work').slice(0, 160),
+            businessName: (bizSource.name || '').trim().slice(0, 160) || 'SLP Cement Work',
             businessPhone: (bizSource.phone || '').slice(0, 30),
             businessAddress: (bizSource.address || '').slice(0, 400),
             businessGstin: (bizSource.gstin || '').slice(0, 20),
@@ -2514,7 +2596,8 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           );
         } else {
           try {
-            // Keep transaction ultra-compact (3-4 writes, 1-2 reads) so staff bills stay far below Firestore's 20-lookup rule limit
+            let txBizData: Business = effectiveBusiness;
+            // Ultra-lean atomic transaction (1 read + 2 writes) so staff bill creation stays well under Firestore rule lookup budgets
             await runTransaction(db, async (tx) => {
               const bizRef = doc(db, 'businesses', businessId);
               const bizSnap = await tx.get(bizRef);
@@ -2522,13 +2605,11 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 throw new Error(pickMsg('Central business document not found.', 'ప్రధాన వ్యాపార వివరాలు కనుగొనబడలేదు.'));
               }
               const bizData = bizSnap.data() as Business;
+              txBizData = bizData;
 
               const seq = Math.max(1, Math.trunc(Number(bizData.nextBillNumber || 1001)));
-              const prefix = (bizData.billPrefix || 'SLP').slice(0, 20);
+              const prefix = ((bizData.billPrefix || 'SLP').trim() || 'SLP').slice(0, 20);
               createdBillNumber = `${prefix}-${seq}`.slice(0, 40);
-
-              const customerRef = safeCustomerId ? doc(db, 'customers', safeCustomerId) : null;
-              const customerSnap = customerRef ? await tx.get(customerRef) : null;
 
               tx.update(bizRef, {
                 nextBillNumber: seq + 1,
@@ -2536,41 +2617,138 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               });
 
               tx.set(doc(db, 'bills', billId), buildBillDocPayload(createdBillNumber));
-              tx.set(doc(db, 'publicInvoices', publicToken), buildPublicInvoicePayload(createdBillNumber, bizData));
+            });
 
-              if (customerRef && customerSnap?.exists()) {
-                const cData = customerSnap.data() as Customer;
-                tx.update(customerRef, {
-                  totalPurchases: Math.round(((cData.totalPurchases || 0) + calcData.grandTotal) * 100) / 100,
-                  outstandingBalance: Math.round(((cData.outstandingBalance || 0) + calcData.pendingBalance) * 100) / 100,
-                  billCount: Math.trunc(Number(cData.billCount || 0)) + 1,
-                  lastPurchaseAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-              } else if (safeCustomerName.toLowerCase() !== 'walk-in customer') {
-                const newCustId = generateSafeId('cust');
-                tx.set(doc(db, 'customers', newCustId), {
-                  id: newCustId,
+            // Commit public invoice, line items, invoice, payment, customer balance, stock deductions, alerts, and audit log in <=3-write batches
+            await commitOpsInChunks(buildPostBillOps(createdBillNumber, false, txBizData), true);
+
+            // Immediately hydrate local React state so PostBillActionsModal & Bill History have all items with zero snapshot race
+            const nowDate = new Date();
+            const hydratedBill: Bill = {
+              id: billId,
+              businessId,
+              ownerUid: safeOwnerUid,
+              authorizedUids: safeAuthorizedUids,
+              authorizedEmails: safeAuthorizedEmails,
+              billNumber: createdBillNumber,
+              verificationBarcode,
+              customerId: safeCustomerId || undefined,
+              customerName: safeCustomerName,
+              customerMobile: safeCustomerMobile,
+              customerAddress: safeCustomerAddress,
+              itemsSummary: payload.items
+                .map((it) => `${it.productName}${it.variantLabel ? ` (${it.variantLabel})` : ''} x${it.quantity}`)
+                .join(', ')
+                .slice(0, 580),
+              itemCount: payload.items.length,
+              subtotal: calcData.subtotal,
+              discountAmount: calcData.discountAmount,
+              taxableAmount: calcData.taxableAmount,
+              gstType: calcData.gstType,
+              cgstAmount: calcData.cgstAmount,
+              sgstAmount: calcData.sgstAmount,
+              igstAmount: calcData.igstAmount,
+              totalTax: calcData.totalTax,
+              labourCharge: calcData.labourCharge,
+              labourRatePerPiece: Math.max(0, Math.round((Number(payload.labourRatePerPiece) || 0) * 100) / 100),
+              autoCharge: calcData.autoCharge,
+              grandTotal: calcData.grandTotal,
+              amountPaid: calcData.amountPaid,
+              pendingBalance: calcData.pendingBalance,
+              paymentMethod: calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid',
+              paymentStatus: calcData.paymentStatus,
+              billStatus: 'active',
+              publicToken,
+              publicLinkRevoked: false,
+              createdByUid: effectiveUid,
+              createdByName: creatorName,
+              notes: (payload.notes || '').trim(),
+              createdAt: nowDate,
+              updatedAt: nowDate,
+            };
+            const hydratedItems: BillItem[] = payload.items.map((rawItem, idx) => {
+              const calcItem = calcData.items[idx];
+              return {
+                id: createdItemIds[idx],
+                billId,
+                businessId,
+                ownerUid: safeOwnerUid,
+                authorizedUids: safeAuthorizedUids,
+                authorizedEmails: safeAuthorizedEmails,
+                productId: sanitizeSafeDocId(rawItem.productId, 'custom'),
+                productCode: (rawItem.productCode || '').slice(0, 40),
+                productName: (rawItem.productName || '').trim().slice(0, 160) || 'Item',
+                variantLabel: (rawItem.variantLabel || '').trim().slice(0, 80),
+                barcode: (rawItem.barcode || '').slice(0, 80),
+                imageUrl: rawItem.imageUrl && rawItem.imageUrl.length <= 2000 ? rawItem.imageUrl : '',
+                quantity: calcItem.quantity,
+                unitPrice: calcItem.unitPrice,
+                discount: calcItem.discount,
+                taxRate: calcItem.taxRate,
+                taxAmount: calcItem.taxAmount,
+                lineTotal: calcItem.lineTotal,
+                createdAt: nowDate,
+              };
+            });
+            setRawBills((prev) => {
+              const next = [hydratedBill, ...prev.filter((b) => b.id !== billId)];
+              writeFastCollectionCache(businessId, 'bills', next);
+              return next;
+            });
+            setBillItems((prev) => {
+              const newIds = new Set(hydratedItems.map((it) => it.id));
+              const next = [...hydratedItems, ...prev.filter((it) => !newIds.has(it.id))];
+              writeFastCollectionCache(businessId, 'billItems', next);
+              return next;
+            });
+            setInvoices((prev) => {
+              const hydratedInv: InvoiceRecord = {
+                id: invoiceId,
+                businessId,
+                ownerUid: safeOwnerUid,
+                authorizedUids: safeAuthorizedUids,
+                authorizedEmails: safeAuthorizedEmails,
+                billId,
+                invoiceNumber: createdBillNumber,
+                publicToken,
+                revoked: false,
+                customerName: safeCustomerName,
+                grandTotal: calcData.grandTotal,
+                paymentStatus: calcData.paymentStatus,
+                createdAt: nowDate,
+                updatedAt: nowDate,
+              };
+              const next = [hydratedInv, ...prev.filter((inv) => inv.id !== invoiceId)];
+              writeFastCollectionCache(businessId, 'invoices', next);
+              return next;
+            });
+            if (createdPaymentId && calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
+              setPayments((prev) => {
+                const hydratedPay: PaymentRecord = {
+                  id: createdPaymentId,
                   businessId,
                   ownerUid: safeOwnerUid,
                   authorizedUids: safeAuthorizedUids,
                   authorizedEmails: safeAuthorizedEmails,
-                  name: safeCustomerName,
-                  mobile: safeCustomerMobile,
-                  email: '',
-                  address: safeCustomerAddress,
-                  totalPurchases: calcData.grandTotal,
-                  outstandingBalance: calcData.pendingBalance,
-                  billCount: 1,
-                  lastPurchaseAt: serverTimestamp(),
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-              }
-            });
-
-            // Commit line items, stock deductions, payment, invoice, notification, low-stock alerts, and audit log in <=4-write batches
-            await commitOpsInChunks(buildPostBillOps(createdBillNumber, false), true);
+                  billId,
+                  billNumber: createdBillNumber,
+                  customerId: safeCustomerId,
+                  customerName: safeCustomerName,
+                  amount: calcData.amountPaid,
+                  method: payload.paymentMethod as PaymentRecord['method'],
+                  referenceId: (payload.paymentReference || '').trim().slice(0, 120),
+                  status: 'completed',
+                  type: 'payment',
+                  recordedByUid: effectiveUid,
+                  recordedByName: creatorName,
+                  notes: `Initial payment for ${createdBillNumber}`,
+                  createdAt: nowDate,
+                };
+                const next = [hydratedPay, ...prev.filter((p) => p.id !== createdPaymentId)];
+                writeFastCollectionCache(businessId, 'payments', next);
+                return next;
+              });
+            }
 
             setSyncState('saved');
             setLastSyncedAt(new Date());
@@ -2625,7 +2803,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           billStatus: 'active',
           publicToken,
           publicLinkRevoked: false,
-          createdByUid: actorUser.uid,
+          createdByUid: effectiveUid,
           createdByName: creatorName,
           notes: payload.notes,
           createdAt: new Date(),
@@ -2637,7 +2815,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         throw err;
       }
     },
-    [actorUser, firebaseUid, userAccount, business, businessId, accessContext, upiSetting, products, showNotice, isAdmin, pickMsg]
+    [actorUser, firebaseUid, userAccount, business, businessId, accessContext, upiSetting, businessSettings, products, customers, showNotice, isAdmin, pickMsg]
   );
 
   const recordPaymentAtomic = useCallback(
@@ -2919,29 +3097,34 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             notes: (params.notes || '').trim().slice(0, 300),
             createdAt: serverTimestamp(),
           });
+        });
 
-          const notifId = generateSafeId('notif');
-          tx.set(doc(db, 'notifications', notifId), {
+        // Write payment notification & audit log outside the transaction so staff payment transactions stay ultra-lean
+        const effectiveUid = auth.currentUser?.uid || actorUser.uid;
+        const safeBillNoPost = finalBillNumber.slice(0, 40) || params.billId.slice(0, 40);
+        const safeCustNamePost = finalCustomerName.slice(0, 160) || 'Customer';
+        const notifId = generateSafeId('notif');
+        const audId = generateSafeId('aud');
+        void Promise.allSettled([
+          setDoc(doc(db, 'notifications', notifId), {
             id: notifId,
             businessId,
             ownerUid: accessContext.ownerUid,
             authorizedUids: accessContext.authorizedUids,
             authorizedEmails: accessContext.authorizedEmails,
-            title: `Payment Received · ${safeBillNumber}`.slice(0, 160),
-            message: `₹${payAmount.toFixed(2)} received via ${params.method} from ${safeCustomerName}.`.slice(0, 400),
+            title: `Payment Received · ${safeBillNoPost}`.slice(0, 160),
+            message: `₹${finalPayAmount.toFixed(2)} received via ${params.method} from ${safeCustNamePost}.`.slice(0, 400),
             type: 'payment',
             relatedRecordType: 'bill',
-            relatedRecordId: billData.id,
-            billNumber: safeBillNumber,
-            amount: payAmount,
-            customerName: safeCustomerName,
+            relatedRecordId: params.billId,
+            billNumber: safeBillNoPost,
+            amount: finalPayAmount,
+            customerName: safeCustNamePost,
             creatorName,
             isRead: false,
             createdAt: serverTimestamp(),
-          });
-
-          const audId = generateSafeId('aud');
-          tx.set(doc(db, 'auditLogs', audId), {
+          }),
+          setDoc(doc(db, 'auditLogs', audId), {
             id: audId,
             businessId,
             ownerUid: accessContext.ownerUid,
@@ -2949,14 +3132,14 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             authorizedEmails: accessContext.authorizedEmails,
             action: 'RECORD_PAYMENT',
             entityType: 'bill',
-            entityId: billData.id,
-            summary: `Recorded ₹${payAmount.toFixed(2)} (${params.method}) on ${safeBillNumber}. New status: ${nextStatus}.`.slice(0, 400),
+            entityId: params.billId,
+            summary: `Recorded ₹${finalPayAmount.toFixed(2)} (${params.method}) on ${safeBillNoPost}. New status: ${finalStatus}.`.slice(0, 400),
             actorUid: effectiveUid,
             actorEmail: (actorUser.email || '').slice(0, 160),
             actorName: creatorName,
             createdAt: serverTimestamp(),
-          });
-        });
+          }),
+        ]);
 
         setRawBills((prev) =>
           prev.map((b) =>
@@ -6127,6 +6310,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       >
     ) => {
       if (!actorUser) return;
+      const effectiveUid = auth.currentUser?.uid || actorUser.uid;
       const id = generateSafeId('msg');
       await commitWithOfflineSupport(
         setDoc(doc(db, 'messageLogs', id), {
@@ -6139,7 +6323,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           ownerUid: accessContext.ownerUid,
           authorizedUids: accessContext.authorizedUids,
           authorizedEmails: accessContext.authorizedEmails,
-          sentByUid: actorUser.uid,
+          sentByUid: effectiveUid,
           createdAt: serverTimestamp(),
         })
       ).catch(() => {});
@@ -6554,6 +6738,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const curUsername = normalizeUsername(userAccount.username || '');
       const curEmail = (userAccount.email || '').trim().toLowerCase();
 
+      const effectiveUid = auth.currentUser?.uid || actorUser.uid;
       const changes: string[] = [];
       const reqPayload: Record<string, unknown> = {
         businessId,
@@ -6562,7 +6747,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         authorizedEmails: accessContext.authorizedEmails,
         requestType: 'profile_update',
         status: 'pending',
-        requesterUid: actorUser.uid,
+        requesterUid: effectiveUid,
         requesterName: (userAccount.displayName || actorUser.email || 'Staff').slice(0, 120),
         requesterEmail: (userAccount.email || actorUser.email || '').slice(0, 160),
       };
@@ -6661,7 +6846,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         entityType: 'approval_request',
         entityId: reqId,
         summary: `${userAccount.displayName} requested profile update (${changes.join(', ')})`.slice(0, 400),
-        actorUid: actorUser.uid,
+        actorUid: effectiveUid,
         actorEmail: actorUser.email || '',
         actorName: userAccount.displayName.slice(0, 120),
         createdAt: serverTimestamp(),
@@ -6713,6 +6898,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         );
       }
 
+      const effectiveUid = auth.currentUser?.uid || actorUser.uid;
       const cleanReason = (params.reason || '').trim().slice(0, 400);
       const reqId = generateSafeId('apr');
       const batch = writeBatch(db);
@@ -6725,7 +6911,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         authorizedEmails: accessContext.authorizedEmails,
         requestType: 'bill_edit',
         status: 'pending',
-        requesterUid: actorUser.uid,
+        requesterUid: effectiveUid,
         requesterName: (userAccount.displayName || actorUser.email || 'Staff').slice(0, 120),
         requesterEmail: (userAccount.email || actorUser.email || '').slice(0, 160),
         billId: targetBill.id,
@@ -6768,7 +6954,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         entityType: 'bill',
         entityId: targetBill.id,
         summary: `${userAccount.displayName} requested edit approval for ${targetBill.billNumber}${cleanReason ? ` (${cleanReason})` : ''}`.slice(0, 400),
-        actorUid: actorUser.uid,
+        actorUid: effectiveUid,
         actorEmail: actorUser.email || '',
         actorName: userAccount.displayName.slice(0, 120),
         createdAt: serverTimestamp(),
@@ -6811,6 +6997,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         );
       }
 
+      const effectiveUid = auth.currentUser?.uid || actorUser.uid;
       const cleanReason = (params.reason || '').trim().slice(0, 400);
       const reqId = generateSafeId('apr');
       const notifId = generateSafeId('notif');
@@ -6826,7 +7013,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         authorizedEmails: accessContext.authorizedEmails,
         requestType: 'bill_delete',
         status: 'pending',
-        requesterUid: actorUser.uid,
+        requesterUid: effectiveUid,
         requesterName,
         requesterEmail: (userAccount.email || actorUser.email || '').slice(0, 160),
         billId: targetBill.id,
@@ -6867,7 +7054,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         entityType: 'bill',
         entityId: targetBill.id,
         summary: `${requesterName} requested owner approval to delete ${targetBill.billNumber}${cleanReason ? ` (${cleanReason})` : ''}`.slice(0, 400),
-        actorUid: actorUser.uid,
+        actorUid: effectiveUid,
         actorEmail: actorUser.email || '',
         actorName: requesterName,
         createdAt: nowDate,
