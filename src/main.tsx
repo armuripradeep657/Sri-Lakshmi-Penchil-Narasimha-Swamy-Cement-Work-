@@ -16,10 +16,23 @@ installRuntimeTamperMonitor();
 
 if ('serviceWorker' in navigator) {
   try {
-    registerSW({
+    const updateSW = registerSW({
       immediate: true,
+      onRegisteredSW(_swUrl, registration) {
+        if (!registration) return;
+        const checkUpdate = () => {
+          if (navigator.onLine) {
+            void registration.update().catch(() => {});
+          }
+        };
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') checkUpdate();
+        });
+        window.addEventListener('online', checkUpdate);
+      },
       onNeedRefresh() {
-        // Do not force-reload active billing sessions; new assets apply on next app open.
+        // Apply updated app shell cleanly so mobile PWAs pick up critical fixes
+        void updateSW(true);
       },
       onOfflineReady() {
         // Offline app shell cached silently in background.

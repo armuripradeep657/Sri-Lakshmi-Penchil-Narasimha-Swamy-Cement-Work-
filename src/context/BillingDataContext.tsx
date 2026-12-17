@@ -1793,8 +1793,16 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const safeCustomerMobile = (payload.customerMobile || '').trim().slice(0, 30);
         const safeCustomerAddress = (payload.customerAddress || '').trim().slice(0, 400);
         const safeCustomerId = isSafeDocId(payload.customerId) ? payload.customerId : '';
+        const allowedPayMethods: PaymentMethod[] = ['Cash', 'UPI', 'Bank Transfer', 'Other', 'Unpaid'];
+        const normalizedPayMethod: PaymentMethod = allowedPayMethods.includes(payload.paymentMethod)
+          ? payload.paymentMethod
+          : calcData.amountPaid > 0
+            ? 'Cash'
+            : 'Unpaid';
+        const effectivePaymentMethod: PaymentMethod =
+          calcData.amountPaid > 0 ? (normalizedPayMethod === 'Unpaid' ? 'Cash' : normalizedPayMethod) : 'Unpaid';
         const createdItemIds = payload.items.map(() => generateSafeId('bi'));
-        const createdPaymentId = calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid' ? generateSafeId('pay') : '';
+        const createdPaymentId = calcData.amountPaid > 0 && effectivePaymentMethod !== 'Unpaid' ? generateSafeId('pay') : '';
 
         type BatchWriteOp =
           | { type: 'set'; ref: ReturnType<typeof doc>; data: Record<string, unknown>; critical?: boolean }
@@ -1828,6 +1836,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                   }
                 } catch (singleErr) {
                   if (op.critical) {
+                    console.error('Critical post-bill write failed:', op.ref.path, singleErr);
                     throw singleErr;
                   }
                   console.warn('Non-critical post-bill write skipped:', op.ref.path, singleErr);
@@ -1853,7 +1862,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             });
           }
 
-          if (createdPaymentId && calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
+          if (createdPaymentId && calcData.amountPaid > 0 && effectivePaymentMethod !== 'Unpaid') {
             ops.push({
               type: 'set',
               ref: doc(db, 'payments', createdPaymentId),
@@ -1869,7 +1878,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 customerId: safeCustomerId,
                 customerName: safeCustomerName,
                 amount: calcData.amountPaid,
-                method: payload.paymentMethod,
+                method: effectivePaymentMethod,
                 referenceId: (payload.paymentReference || '').trim().slice(0, 120),
                 status: 'completed',
                 type: 'payment',
@@ -1910,8 +1919,8 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                 type: 'update',
                 ref: doc(db, 'customers', safeCustomerId),
                 data: {
-                  totalPurchases: Math.round((Number(cachedCust.totalPurchases || 0) + calcData.grandTotal) * 100) / 100,
-                  outstandingBalance: Math.round((Number(cachedCust.outstandingBalance || 0) + calcData.pendingBalance) * 100) / 100,
+                  totalPurchases: Math.max(0, Math.round((Number(cachedCust.totalPurchases || 0) + calcData.grandTotal) * 100) / 100),
+                  outstandingBalance: Math.max(0, Math.round((Number(cachedCust.outstandingBalance || 0) + calcData.pendingBalance) * 100) / 100),
                   billCount: Math.max(0, Math.trunc(Number(cachedCust.billCount || 0))) + 1,
                   lastPurchaseAt: serverTimestamp(),
                   updatedAt: serverTimestamp(),
@@ -2174,7 +2183,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             grandTotal: calcData.grandTotal,
             amountPaid: calcData.amountPaid,
             pendingBalance: calcData.pendingBalance,
-            paymentMethod: (calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid').slice(0, 40),
+            paymentMethod: effectivePaymentMethod.slice(0, 40),
             paymentStatus: calcData.paymentStatus,
             upiId: (upiSetting?.upiId || '').slice(0, 120),
             upiName: (upiSetting?.accountHolderName || bizSource.name || 'SLP Cement Work').slice(0, 120),
@@ -2218,7 +2227,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
             grandTotal: calcData.grandTotal,
             amountPaid: calcData.amountPaid,
             pendingBalance: calcData.pendingBalance,
-            paymentMethod: calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid',
+            paymentMethod: effectivePaymentMethod,
             paymentStatus: calcData.paymentStatus,
             billStatus: 'active',
             publicToken,
@@ -2598,26 +2607,56 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
           try {
             let txBizData: Business = effectiveBusiness;
             // Ultra-lean atomic transaction (1 read + 2 writes) so staff bill creation stays well under Firestore rule lookup budgets
-            await runTransaction(db, async (tx) => {
-              const bizRef = doc(db, 'businesses', businessId);
-              const bizSnap = await tx.get(bizRef);
-              if (!bizSnap.exists()) {
-                throw new Error(pickMsg('Central business document not found.', 'ప్రధాన వ్యాపార వివరాలు కనుగొనబడలేదు.'));
+            try {
+              await runTransaction(db, async (tx) => {
+                const bizRef = doc(db, 'businesses', businessId);
+                const bizSnap = await tx.get(bizRef);
+                if (!bizSnap.exists()) {
+                  throw new Error(pickMsg('Central business document not found.', 'ప్రధాన వ్యాపార వివరాలు కనుగొనబడలేదు.'));
+                }
+                const bizData = bizSnap.data() as Business;
+                txBizData = bizData;
+
+                const seq = Math.max(1, Math.trunc(Number(bizData.nextBillNumber || 1001)));
+                const prefix = ((bizData.billPrefix || 'SLP').trim() || 'SLP').slice(0, 20);
+                createdBillNumber = `${prefix}-${seq}`.slice(0, 40);
+
+                tx.update(bizRef, {
+                  nextBillNumber: seq + 1,
+                  updatedAt: serverTimestamp(),
+                });
+
+                tx.set(doc(db, 'bills', billId), buildBillDocPayload(createdBillNumber));
+              });
+            } catch (primaryTxErr) {
+              const primaryMsg = primaryTxErr instanceof Error ? primaryTxErr.message.toLowerCase() : '';
+              const isPermErr =
+                primaryMsg.includes('permission') ||
+                (typeof primaryTxErr === 'object' &&
+                  primaryTxErr !== null &&
+                  'code' in primaryTxErr &&
+                  String((primaryTxErr as { code?: unknown }).code) === 'permission-denied');
+              if (!isPermErr) {
+                throw primaryTxErr;
               }
-              const bizData = bizSnap.data() as Business;
-              txBizData = bizData;
-
-              const seq = Math.max(1, Math.trunc(Number(bizData.nextBillNumber || 1001)));
-              const prefix = ((bizData.billPrefix || 'SLP').trim() || 'SLP').slice(0, 20);
+              console.warn('Primary bill transaction encountered permission denial; retrying direct bill creation:', primaryTxErr);
+              // Ensure fresh ID token before fallback write
+              await auth.currentUser?.getIdToken(true).catch(() => {});
+              const freshBizSnap = await getDoc(doc(db, 'businesses', businessId)).catch(() => null);
+              if (freshBizSnap && freshBizSnap.exists()) {
+                txBizData = freshBizSnap.data() as Business;
+              }
+              const seq = Math.max(1, Math.trunc(Number(txBizData.nextBillNumber || effectiveBusiness.nextBillNumber || 1001)));
+              const prefix = ((txBizData.billPrefix || effectiveBusiness.billPrefix || 'SLP').trim() || 'SLP').slice(0, 20);
               createdBillNumber = `${prefix}-${seq}`.slice(0, 40);
-
-              tx.update(bizRef, {
+              await setDoc(doc(db, 'bills', billId), buildBillDocPayload(createdBillNumber));
+              await updateDoc(doc(db, 'businesses', businessId), {
                 nextBillNumber: seq + 1,
                 updatedAt: serverTimestamp(),
+              }).catch((counterErr) => {
+                console.warn('Non-blocking business bill counter increment skipped:', counterErr);
               });
-
-              tx.set(doc(db, 'bills', billId), buildBillDocPayload(createdBillNumber));
-            });
+            }
 
             // Commit public invoice, line items, invoice, payment, customer balance, stock deductions, alerts, and audit log in <=3-write batches
             await commitOpsInChunks(buildPostBillOps(createdBillNumber, false, txBizData), true);
@@ -2655,7 +2694,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               grandTotal: calcData.grandTotal,
               amountPaid: calcData.amountPaid,
               pendingBalance: calcData.pendingBalance,
-              paymentMethod: calcData.amountPaid > 0 ? payload.paymentMethod : 'Unpaid',
+              paymentMethod: effectivePaymentMethod,
               paymentStatus: calcData.paymentStatus,
               billStatus: 'active',
               publicToken,
@@ -2722,7 +2761,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
               writeFastCollectionCache(businessId, 'invoices', next);
               return next;
             });
-            if (createdPaymentId && calcData.amountPaid > 0 && payload.paymentMethod !== 'Unpaid') {
+            if (createdPaymentId && calcData.amountPaid > 0 && effectivePaymentMethod !== 'Unpaid') {
               setPayments((prev) => {
                 const hydratedPay: PaymentRecord = {
                   id: createdPaymentId,
@@ -2735,7 +2774,7 @@ export const BillingDataProvider: React.FC<{ children: React.ReactNode }> = ({ c
                   customerId: safeCustomerId,
                   customerName: safeCustomerName,
                   amount: calcData.amountPaid,
-                  method: payload.paymentMethod as PaymentRecord['method'],
+                  method: effectivePaymentMethod as PaymentRecord['method'],
                   referenceId: (payload.paymentReference || '').trim().slice(0, 120),
                   status: 'completed',
                   type: 'payment',

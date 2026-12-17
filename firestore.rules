@@ -39,18 +39,31 @@ service cloud.firestore {
         request.auth.token.firebase.sign_in_provider == 'password';
     }
 
+    function isGoogleAuthUser() {
+      return isSignedIn() &&
+        'firebase' in request.auth.token &&
+        'sign_in_provider' in request.auth.token.firebase &&
+        request.auth.token.firebase.sign_in_provider == 'google.com';
+    }
+
     function hasValidAuthProvider() {
-      return isVerifiedUser() || isPasswordAuthUser();
+      return isVerifiedUser() || isPasswordAuthUser() || isGoogleAuthUser();
     }
 
     function isAdminProvisionedPasswordMember() {
       return isPasswordAuthUser() &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        'status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active';
     }
 
     function isAuthorizedSessionUser() {
-      return isVerifiedUser() || isAdminProvisionedPasswordMember();
+      return isVerifiedUser() || isAdminProvisionedPasswordMember() || (
+        isGoogleAuthUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        'status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+      );
     }
 
     function isBootAdmin() {
@@ -67,7 +80,10 @@ service cloud.firestore {
     }
 
     function isActiveAdminUserDoc(userData) {
-      return userData.status == 'active' && userData.role == 'admin';
+      return 'status' in userData &&
+        userData.status == 'active' &&
+        'role' in userData &&
+        userData.role == 'admin';
     }
 
     function isAdmin() {
@@ -86,6 +102,7 @@ service cloud.firestore {
       return isBootAdmin() || (
         isAuthorizedSessionUser() &&
         exists(/databases/$(database)/documents/users/$(uid)) &&
+        'status' in get(/databases/$(database)/documents/users/$(uid)).data &&
         get(/databases/$(database)/documents/users/$(uid)).data.status == 'active'
       );
     }
@@ -135,25 +152,64 @@ service cloud.firestore {
       return hasValidAuthProvider() &&
         isValidId(businessId) &&
         exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        'ownerUid' in get(/databases/$(database)/documents/businesses/$(businessId)).data &&
         get(/databases/$(database)/documents/businesses/$(businessId)).data.ownerUid == request.auth.uid;
     }
 
+    function isNotDisabledUser() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) || (
+        'status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'active'
+      );
+    }
+
+    function isBusinessListedMemberDoc(bizData) {
+      return ('ownerUid' in bizData && bizData.ownerUid == request.auth.uid) ||
+        ('authorizedUids' in bizData && bizData.authorizedUids is list && request.auth.uid in bizData.authorizedUids) ||
+        (
+          isVerifiedUser() &&
+          'email' in request.auth.token &&
+          request.auth.token.email is string &&
+          'authorizedEmails' in bizData &&
+          bizData.authorizedEmails is list &&
+          (
+            request.auth.token.email in bizData.authorizedEmails ||
+            request.auth.token.email.lower() in bizData.authorizedEmails
+          )
+        );
+    }
+
+    function isBusinessListedMember(businessId) {
+      return hasValidAuthProvider() &&
+        isValidId(businessId) &&
+        isNotDisabledUser() &&
+        exists(/databases/$(database)/documents/businesses/$(businessId)) &&
+        isBusinessListedMemberDoc(get(/databases/$(database)/documents/businesses/$(businessId)).data);
+    }
+
     function isActiveBusinessUserDoc(userData, targetBusinessId) {
-      return userData.status == 'active' &&
+      return 'status' in userData &&
+        userData.status == 'active' &&
+        'businessId' in userData &&
         userData.businessId == targetBusinessId;
     }
 
     function isActiveBusinessAdminDoc(userData, targetBusinessId) {
-      return userData.status == 'active' &&
+      return 'status' in userData &&
+        userData.status == 'active' &&
+        'role' in userData &&
         userData.role == 'admin' &&
+        'businessId' in userData &&
         userData.businessId == targetBusinessId;
     }
 
     function isActiveProductManagerDoc(userData, targetBusinessId) {
-      return userData.status == 'active' &&
+      return 'status' in userData &&
+        userData.status == 'active' &&
+        'businessId' in userData &&
         userData.businessId == targetBusinessId &&
         (
-          userData.role == 'admin' ||
+          ('role' in userData && userData.role == 'admin') ||
           ('canManageProducts' in userData && userData.canManageProducts == true)
         );
     }
@@ -168,7 +224,7 @@ service cloud.firestore {
     function isBusinessMember(businessId) {
       return isBootAdmin() ||
         isSameBusinessActiveUser(businessId) ||
-        isBusinessOwner(businessId);
+        isBusinessListedMember(businessId);
     }
 
     function isBusinessAdmin(businessId) {
